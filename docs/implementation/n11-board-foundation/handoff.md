@@ -1,8 +1,8 @@
 # N11 — Übergabe (Wiederaufnahme)
 
-Stand: 23.12.2026 (N11-R1/N11-R2 behoben).
-- **Letzter gesicherter Codestand:** `d108ed5` (Gegenproben davor: `26886d1`; danach nur Dokumente). Ausgeführt und grün: `pnpm check` (Server 1719, Web 795), E2E 45, Harness 2 × 16/16, 7 Mutationen gefangen; Befehle in `acceptance.md`, Befunde in `review.md` G.
-- **Nächster Schritt:** CI/E2E am finalen PR-Head prüfen (steht in der PR-Beschreibung), dann Review und Merge durch Jörn; der PR bleibt bis dahin Draft. Offene Entscheidung: Kapazität des Ausgangsfelds vor dem Zug (`review.md` G, letzter Absatz).
+Stand: 23.12.2026 (N11-R1 bis N11-R3 behoben).
+- **Letzter gesicherter Codestand:** `ac97759` (R1/R2: `d108ed5`, Gegenproben davor: `26886d1`; danach nur Dokumente). Ausgeführt und grün: `pnpm check` (Server 1724, Web 795), E2E 45, Harness 2 × 16/16, 11 Mutationen gefangen; Befehle in `acceptance.md`, Befunde in `review.md` G.
+- **Nächster Schritt:** CI/E2E am finalen PR-Head prüfen (steht in der PR-Beschreibung), dann Review und Merge durch Jörn; der PR bleibt bis dahin Draft.
 - **Basis:** `main` @ `93305a864d855307e64c9dcab8d9675e1b4509a2` (N10 = PR #40 gemergt, main-CI 41819243936 grün), beim Start per Abfrage geprüft.
 - **Branch:** `claude/new-session-kynlwj` (vom Sitzungsrahmen vorgegeben, stand beim Start auf `origin/main`). **Finaler Head, PR und CI am finalen Head:** `acceptance.md` und PR-Beschreibung (ein Commit kann seinen eigenen Hash nicht enthalten).
 - **Offene Jobs/Dateien:** keine. Das Harness startet und beendet seine Kindprozesse selbst; die Mutationen sind einzeln zurückgenommen.
@@ -15,7 +15,7 @@ Stand: 23.12.2026 (N11-R1/N11-R2 behoben).
 2. `moveFigure` prüft N8 **zuerst**; jede Ablehnung ändert und verbraucht nichts.
 3. Herkunft (Run, Folge, Roster, Einheit, Brett, Wurfvorgang, Zähler) kommt aus der **Absicht** (`boardActionArgsFromIntent`), nie aus dem geladenen Zustand.
 4. Ein Wurf (`diceId + rollCount`) bewegt höchstens eine Figur; der Verbrauch liegt im Brettzustand (`lastMove`).
-5. Bewegung + Rücksetzung = ein Zustandsübergang; geschlagene Figuren gehen immer zum Start ihres Eigentümers (Ladeinvariante `START_CAPACITY`). Direkt nach einem Schlag steht **nur** die bewegte Figur auf dem Ziel; Stapeln ohne Schlag bleibt erlaubt.
+5. Bewegung + Rücksetzung = ein Zustandsübergang; geschlagene Figuren gehen immer zum Start ihres Eigentümers (Ladeinvariante `START_CAPACITY`). Direkt nach einem Schlag steht **nur** die bewegte Figur auf dem Ziel; Stapeln ohne Schlag bleibt erlaubt. Das verlassene Feld muss die bewegte Figur vor dem Zug noch gefasst haben.
 6. Geometrie und `capture` sind ausdrückliche Daten ohne Plattformdefault.
 7. Beschädigte Zustände werden als Ganzes abgewiesen (`BOARD_STATE_INVALID`), nie repariert, nie neu bewegt.
 8. Brett, N8-Folge und N9-Wurf müssen **zusammen** zu einer möglichen Historie passen (`assertBoardConsistent`, in `moveFigure` und `projectBoard`; ein Verbrauchsmarker aus der Zukunft, für einen noch nicht gemachten Wurf oder für einen fremden Vorgang im selben Zug ist Beschädigung, nie „Wurf unverbraucht“; nennt der Marker **genau** den gespeicherten Wurf, muss die Schrittzahl der Summe seiner Werte gleichen — ein neuerer Wurf wird nie mit alten Schritten verglichen). **Grenze:** ein durch einen *plausiblen* Marker eines früheren Zuges ersetzter Marker ist aus dem Zustand allein nicht erkennbar — das braucht die Ereignishistorie (Adapter).

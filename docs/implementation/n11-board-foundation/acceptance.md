@@ -1,7 +1,7 @@
 # N11 — Abnahme (Anforderungen → Nachweis)
 
 Stand: 04.11.2026. Basis `main` @ `93305a864d855307e64c9dcab8d9675e1b4509a2` (N10 gemergt; main-CI 41819243936 `completed/success`). **N11-Grundlagenpaket umgesetzt / reviewbereit** — nicht „Raus damit! fertig“. **0 neue echte Engine-Verbraucher.** Core-DoD (Master §13.2) bleibt offen.
-Finaler Head, PR-Nummer und die CI am **finalen** Head stehen in der PR-Beschreibung und im Abschlussbericht (ein Commit kann seinen eigenen Hash nicht enthalten). Die lokalen Läufe unten liefen am 23.12.2026 am Codezustand nach N11-R1/N11-R2 (`d108ed5`, letzter Code-/Testcommit, danach nur Dokumente); alle lokal in der Cloud-Sitzung, **nicht** in GitHub-CI. Stände davor, jeweils mit grüner GitHub-CI und E2E: Erstabnahme `b832241` (Server 1679 / Web 794 / E2E 45 / Harness 15), N11-01 `334ca74` (1707 / 794 / 45 / 16).
+Finaler Head, PR-Nummer und die CI am **finalen** Head stehen in der PR-Beschreibung und im Abschlussbericht (ein Commit kann seinen eigenen Hash nicht enthalten). Die lokalen Läufe unten liefen am 23.12.2026 am Codezustand nach N11-R1 bis N11-R3 (`ac97759`, letzter Code-/Testcommit, danach nur Dokumente); alle lokal in der Cloud-Sitzung, **nicht** in GitHub-CI. Stände davor, jeweils mit grüner GitHub-CI und E2E: Erstabnahme `b832241` (Server 1679 / Web 794 / E2E 45 / Harness 15), N11-01 `334ca74` (1707 / 794 / 45 / 16), N11-R1/R2 `e642533` (1719 / 795 / 45 / 16).
 
 ## Prüfläufe (lokal, Linux, Node 22.24.0, nacheinander)
 | Prüfung | Befehl | Ergebnis |
@@ -9,12 +9,12 @@ Finaler Head, PR-Nummer und die CI am **finalen** Head stehen in der PR-Beschrei
 | Alles | `pnpm check` (Typecheck, Lint, Test, Build) | Exit 0 |
 | Typecheck | in `pnpm check` | grün, einschließlich Harness `harness/n11-board` (Server- und Web-Projekt) |
 | Lint | in `pnpm check` | 0 Fehler, 109 Warnungen (**identisch zum Ausgangswert**, keine in N11-Dateien); `git diff --check` leer. (Ein Zwischenlauf hatte 12 Fehler in der übernommenen Prüfdatei — ungenutzte Importe/Helfer, behoben, Testkörper unverändert.) |
-| Server | in `pnpm check` | **103 Dateien, 1719 Tests** (Ausgangswert N10: 98 / 1608; +111: `boardState.test.ts` 78, `boardState.cas.integration.test.ts` 26, Prüferdateien `n11-independent-review.test.ts` 4, `n11-independent-cas-review.test.ts` 1, `n11-followup-review.test.ts` 2) |
+| Server | in `pnpm check` | **103 Dateien, 1724 Tests** (Ausgangswert N10: 98 / 1608; +116: `boardState.test.ts` 82, `boardState.cas.integration.test.ts` 27, Prüferdateien `n11-independent-review.test.ts` 4, `n11-independent-cas-review.test.ts` 1, `n11-followup-review.test.ts` 2) |
 | Web | in `pnpm check` | **62 Dateien, 795 Tests** (Ausgangswert N10: 60 / 759; +36: `BoardView.test.tsx` und `boardIntake.test.ts`; das geschärfte Projektionsschema ließ alle Fixtures gültig) |
 | Build | in `pnpm check` | grün (bekannte Chunk-Größen-Warnung); der gebaute Server lädt den Brettvertrag im Plain-Node-Strip-Modus (`gameErrorCode`-Whitelist; `rate-limiter.integration.test.ts` startet `dist/app.js`) |
 | E2E | `CI=true pnpm test:e2e -- --project=chromium` (frische SQLite: `migrate deploy` + `db:seed`) | **45 bestanden**, 0 Retries, 0 Skips (wie Ausgangswert). Die E2E-Suite enthält bewusst keine N11-Route. |
-| N11-Harness | `node apps/web/harness/n11-board/check.cjs` | **16 Szenarien** (S16 beschädigter Snapshot jetzt mit 6 Beschädigungen einschließlich N11-R1/R2 und einer Positivkontrolle), am Endstand 2 Läufe hintereinander grün (je ~19 s), danach keine Kindprozesse. Chromium (Playwright), getrennte Kontexte (Halter, anderer Spieler, Viewer), echte Domäne mit echter SQLite |
-| Mutationsprüfung | `review.md` B, F und G | 23 + 12 + 7 Mutanten (Erstabnahme + N11-01 + N11-R1/R2), alle gefangen; Browsertreffer für 13 davon; Arbeitsbaum danach sauber |
+| N11-Harness | `node apps/web/harness/n11-board/check.cjs` | **16 Szenarien** (S16 beschädigter Snapshot jetzt mit 7 Beschädigungen einschließlich N11-R1 bis R3 und einer Positivkontrolle), am Endstand 2 Läufe hintereinander grün (je ~19 s), danach keine Kindprozesse. Chromium (Playwright), getrennte Kontexte (Halter, anderer Spieler, Viewer), echte Domäne mit echter SQLite |
+| Mutationsprüfung | `review.md` B, F und G | 23 + 12 + 7 + 4 Mutanten (Erstabnahme + N11-01 + N11-R1/R2 + N11-R3), alle gefangen; Browsertreffer für 14 davon; Arbeitsbaum danach sauber |
 Warnungen/Fehler im Lauf: nur vorbestehende Logzeilen (Audio-Prozessor nicht verfügbar im Test, `[WebServer]`-Stacktraces der E2E-Prozesse beim Beenden); keine neuen.
 
 ## Ehrliche Grenzen der Nachweise
@@ -60,6 +60,7 @@ Warnungen/Fehler im Lauf: nur vorbestehende Logzeilen (Audio-Prozessor nicht ver
 | Ablehnung in Mutation und Projektion, nichts verändert, auch nach Wiederladen | SQLite-Test je Befund: Stand, Revision, Events, erfolgreiche Receipts vorher = nachher; Browser S16 |
 | Bisherige Ablehnung beim Wiederholen eines verbrauchten Wurfs | Domäne und SQLite: weiterhin `BOARD_ROLL_SPENT` |
 | Positivkontrollen (neuerer Wurf, unveränderte Werte, Schlag Kapazität 1/2, Stapeln ohne Schlag, späterer Zug mit neuem Vorgang) | Domäne „positive control(s)“, SQLite, Browser-Kontrolle in S16 |
+| N11-R3: Kapazität des Ausgangsfelds vor dem Zug (Entscheidung Jörn) | `boardLastMoveIssues`; Domäne „N11-R3“ (4), SQLite, Browser S16; Mutationen P8–P11 |
 | Fünf bisherige Gegenproben erhalten | `n11-independent-*.test.ts` unverändert, grün |
 
 Isolierte Datenbanken: Servertests und E2E liefen je gegen eine frische SQLite-Datei (`migrate deploy`, E2E zusätzlich `db:seed`); die N11-Integrationstests und das Harness legen sich eigene temporäre Dateien an.
