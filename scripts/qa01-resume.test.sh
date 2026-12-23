@@ -11,7 +11,9 @@ gh() {
       echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer"},"bodyText":"FIRST","originalCommit":{"oid":"'$head_id'"}}]}},{"isResolved":false,"isOutdated":true,"comments":{"nodes":[{"bodyText":"SECOND"}]}}]}}}}}'
       ;;
     *commits*) echo "abc test" ;;
-    *reviews*) echo '[]' ;;
+    *reviews*) echo '[{"id":89,"user":{"type":"Bot","id":199175422,"login":"chatgpt-codex-connector[bot]"},"commit_id":"'$head_id'","state":"COMMENTED","submitted_at":"2026-01-01T10:00:00Z"}]' ;;
+    *pulls/42/comments*) echo '[{"id":43,"user":{"type":"Bot","id":199175422,"login":"chatgpt-codex-connector[bot]"},"original_commit_id":"'$head_id'","pull_request_review_id":89}]' ;;
+    *issues/42/comments*) echo '[]' ;;
     *runs*) echo '{"workflow_runs":[{"id":2,"head_sha":"'$head_id'","pull_requests":[{"number":42,"base":{"sha":"'$head_id'"}}],"conclusion":"success","html_url":"WRONG"},{"id":1,"head_sha":"'$head_id'","pull_requests":[{"number":42,"base":{"sha":"'$base_id'"}}],"conclusion":"failure","html_url":"RIGHT"}]}' ;;
     *pulls/42)
       if [[ $mode == moved && -e $marker ]]; then echo '{}'; return; fi
@@ -27,7 +29,7 @@ export marker="$fixture/seen"
 trap 'rm -f "$marker"; rmdir "${marker%/*}"' EXIT
 script=$(dirname "$0")/qa01-resume.sh
 out=$(mode=ok bash "$script" 42)
-[[ $out == *RIGHT*failure* && $out != *WRONG* && $out != *CLOSED* && $out == *aktuell*FIRST*veraltet*SECOND* ]]
+[[ $out == *RIGHT*failure*pullrequestreview-89* && $out != *WRONG* && $out != *CLOSED* && $out == *aktuell*FIRST*veraltet*SECOND* ]]
 for scenario in moved unavailable; do
   rm -f "$marker"
   if mode=$scenario bash "$script" 42 >/dev/null 2>&1; then exit 1; fi

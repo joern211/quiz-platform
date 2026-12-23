@@ -1,0 +1,47 @@
+name: QA04 Codex-Review
+run-name: QA04 ${{ vars.QA04_MODE == 'github-comment' && 'auto' || 'manual' }} ${{ github.event.workflow_run.conclusion }} ${{ github.event.workflow_run.display_title }}
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: qa04-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: >-
+      github.repository == 'joern211/quiz-platform' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github/workflows
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Review-Berechtigung und bisherigen Stand prüfen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA04_MODE: ${{ vars.QA04_MODE }}
+        run: node scripts/qa04.mjs
