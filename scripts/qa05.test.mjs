@@ -1,6 +1,8 @@
+import { Buffer } from 'node:buffer';
+import { claim, inspect, publish } from './qa05.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, head, other, codex, formal, note } from './qa04.fixture.mjs';
+import { fixture, head, base, other, codex, formal, note } from './qa04.fixture.mjs';
 import { assertion, evidence } from './qa05-evidence.mjs';
 
 const path = 'apps/web/src/app.ts';
@@ -79,4 +81,153 @@ for (const [label, change] of Object.entries({
   const d = setup();
   change(d);
   assert.throws(d.read);
+});
+
+function pilot(review = false) {
+  const d = setup(review);
+  Object.assign(d.env, { QA05_PR: '31', QA03_MODE: 'subscription-only', QA05_MODE: 'subscription-only', QA05_PILOT: head + '/1' });
+  d.pr.changed_files = 1;
+  d.file = path;
+  d.commit = { sha: head, message: d.pr.body, parents: [{ sha: base }] };
+  d.refs = [];
+  d.tags = {};
+  const { get, graph } = d.io;
+  d.io.get = (p, body) => {
+    if (p === 'git/matching-refs/tags/qa05/pr-31/') return [...d.refs];
+    if (p === 'git/tags') {
+      const sha = String(Object.keys(d.tags).length + 1).repeat(40);
+      return d.tags[sha] = { ...body, sha, object: { sha: body.object, type: 'commit' } };
+    }
+    if (p === 'git/refs') {
+      if (d.refs.some(t => t.ref === body.ref)) throw Error('duplicate');
+      const ref = { ref: body.ref, object: { sha: body.sha, type: 'tag' } };
+      d.refs.push(ref);
+      if (d.lost) throw Error('lost');
+      return ref;
+    }
+    if (p.startsWith('git/tags/')) return d.tags[p.slice(9)];
+    if (p.startsWith('pulls/31/files?')) return [{ filename: d.file, status: 'added', sha: other }];
+    if (p.startsWith('git/trees/')) return { truncated: false, tree: [
+      { path: d.file, type: 'blob', mode: d.mode ?? '100644', size: 3, sha: other }] };
+    if (p === 'git/blobs/' + other) return { encoding: 'base64', content: 'YWJj', sha: other };
+    if (p === 'git/commits/' + d.pr.head.sha) return d.commit;
+    if (p === 'git/ref/heads/main') return { object: { sha: d.main ?? base } };
+    if (p === 'git/ref/heads/qa03/issue-12') return { object: { sha: d.branch ?? d.pr.head.sha } };
+    return get(p);
+  };
+  d.io.graph = (q, vars) => {
+    if (!vars.input) return graph(q, vars);
+    const input = vars.input;
+    assert.equal(input.branch.branchName, 'qa03/issue-12');
+    if (input.expectedHeadOid !== (d.race ?? d.pr.head.sha)) throw Error('CAS');
+    assert.equal(Buffer.from(input.fileChanges.additions[0].contents, 'base64').toString(), 'fixed');
+    d.writes.push(input);
+    const oid = d.writes.length === 1 ? other : 'e'.repeat(40);
+    d.commit = { sha: oid, message: input.message.headline + '\n\n' + input.message.body, parents: [{ sha: d.pr.head.sha }] };
+    d.pr.head.sha = oid;
+    return { createCommitOnBranch: { commit: { oid } } };
+  };
+  d.claim = () => claim(d.env, d.event, d.io);
+  d.start = () => inspect(d.env, d.event, d.io, true);
+  d.publish = (content = 'fixed', filename = path) => publish(d.env, d.event, d.io,
+    { head: d.pr.head.sha, files: [{ path: filename, content }] });
+  d.next = () => {
+    d.env.GITHUB_RUN_ID = String(Number(d.env.GITHUB_RUN_ID) + 1);
+    d.run.head_sha = d.pr.head.sha;
+    d.run.display_title = 'CI PR 31 ' + d.run.head_sha + ' ' + base;
+    d.event.workflow_run = { ...d.run };
+    d.jobs.forEach(j => { j.head_sha = d.run.head_sha; });
+  };
+  return d;
+}
+
+for (const review of [true, false]) test('same draft, one claim, one atomic correction, wait for new CI - ' + review, () => {
+  const d = pilot(review);
+  assert.equal(d.claim().slot, 1);
+  assert.throws(d.claim);
+  assert.deepEqual(d.start().allowed, [path]);
+  assert.equal(d.publish(), other);
+  assert.throws(d.publish);
+  assert.throws(d.claim);
+  assert.equal(d.writes.length, 1);
+});
+test('simultaneous deliveries cannot both reserve a slot', () => {
+  const d = pilot();
+  const get = d.io.get;
+  let competing = true;
+  d.io.get = (p, body) => {
+    if (p === 'git/refs' && competing) {
+      competing = false;
+      d.claim();
+    }
+    return get(p, body);
+  };
+  assert.throws(d.claim, /duplicate/);
+  assert.equal(d.refs.length, 1);
+});
+test('lost response and aborted model run still spend the attempt', () => {
+  const d = pilot();
+  d.lost = true;
+  assert.throws(d.claim, /lost/);
+  d.env.GITHUB_RUN_ID = '100';
+  assert.throws(d.claim);
+  assert.throws(d.start);
+  assert.equal(d.refs.length, 1);
+});
+test('same failure pauses, distinct failure on fresh CI can use slot two, no third', () => {
+  const d = pilot();
+  d.claim();
+  d.publish();
+  d.next();
+  assert.throws(d.claim, /Identischer/);
+  d.io.logs = () => log.replace('invalid input', 'empty strings');
+  assert.equal(d.claim().slot, 2);
+  d.publish();
+  d.next();
+  assert.throws(d.claim, /verbraucht/);
+  assert.equal(d.refs.length, 2);
+});
+for (const [label, change] of Object.entries({
+  disabled: d => { delete d.env.QA05_MODE; },
+  otherPilot: d => { d.env.QA05_PILOT = other + '/1'; },
+  rerun: d => { d.env.GITHUB_RUN_ATTEMPT = '2'; },
+  withdrawn: d => { d.approvals.length = 0; },
+  reapproved: d => { d.approvals[0].id++; },
+  branch: d => { d.branch = other; },
+  main: d => { d.main = other; },
+  unexpectedCommit: d => { d.commit.parents[0].sha = other; },
+  foreign: d => { d.pr.head.repo = { full_name: 'other/repo' }; },
+  ready: d => { d.pr.draft = false; },
+  symlink: d => { d.mode = '120000'; },
+  testFile: d => { d.file = 'apps/web/src/app.test.ts'; },
+  workflow: d => { d.file = '.github/workflows/ci.yml'; },
+})) test('gate before claim, start and publication - ' + label, () => {
+  const a = pilot();
+  change(a);
+  assert.throws(a.claim);
+  assert.equal(a.refs.length, 0);
+  const b = pilot();
+  b.claim();
+  change(b);
+  assert.throws(b.start);
+  assert.throws(b.publish);
+  assert.equal(b.writes.length, 0);
+});
+test('no change, outside scope or race during mutation', () => {
+  const d = pilot();
+  d.claim();
+  assert.throws(() => d.publish('abc\n'));
+  assert.throws(() => d.publish('fixed', 'apps/web/src/other.ts'));
+  d.race = other;
+  assert.throws(d.publish, /CAS/);
+  assert.equal(d.writes.length, 0);
+});
+test('review changed or resolved during correction', () => {
+  const d = pilot(true);
+  d.claim();
+  d.inline[0].body += '!';
+  assert.throws(d.publish);
+  d.thread.isResolved = true;
+  assert.throws(d.publish);
+  assert.equal(d.writes.length, 0);
 });
