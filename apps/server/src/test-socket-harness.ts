@@ -14,5 +14,7 @@ export async function connectGameClient(origin: string, cookie?: string): Promis
 }
 
 export function gameAck(socket: ClientSocket, event: string, data: object = {}): Promise<Record<string, unknown>> {
-  return socket.timeout(6000).emitWithAck(event, data) as Promise<Record<string, unknown>>;
+  return socket.timeout(6000).emitWithAck(event, data).catch((cause: unknown) => {
+    throw new Error(`Socket ACK failed for ${event} (connected=${socket.connected})`, { cause });
+  }) as Promise<Record<string, unknown>>;
 }

@@ -9,6 +9,7 @@ import { createApp } from '../../app.js';
 import { createTestDatabase } from '../../test-helpers.js';
 import { createSessionCookie } from '../../auth/session.js';
 import { config } from '../../config/index.js';
+import { releaseGameClients } from './test-cleanup.js';
 import { connectGameClient, gameAck } from '../../test-socket-harness.js';
 import { socketIdentityMap } from '../../http/middleware/auth.js';
 import { cancelGeoTimer, handleGeoGame } from '../geo/index.js';
@@ -25,6 +26,7 @@ let questionOverride: string[] | undefined;
 // Independent review probes; these are local tests, not product changes.
 let reviewReads: string[] | null = null;
 let reviewFailure: { model: string; roomId: string; error: Error } | null = null;
+afterEach(() => releaseGameClients(sockets, roomIds));
 afterEach(() => { vi.restoreAllMocks(); actionLimiter.setClock(); frozenNow = null; });
 async function connect(auth?: string) { const s = await connectGameClient(origin, auth); sockets.push(s); return s; }
 beforeAll(async () => {
