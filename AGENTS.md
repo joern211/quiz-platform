@@ -14,3 +14,6 @@
 
 ## QA02
 Für ein freigegebenes Planungsthema die sieben Felder aus docs/qa02.md formulieren. Bei QA02-Issues vor der Umsetzung, Wiederaufnahme und vor jedem Push am vertrauenswürdigen main-Stand den aktuellen Status mit `node scripts/qa02.mjs check NUMMER` prüfen. Nur bei erfolgreicher Abfrage, passender Nummer und Paketkennung sowie FREIGEGEBEN fortfahren. Bei Änderung der Prüfsumme den Umfang neu abgleichen. Bei fehlendem Nachweis pausieren. Keine Freigabe für Jörn abgeben. Normale PRs ohne QA02-Issue behalten den bisherigen Ablauf.
+
+## QA03
+Bei automatischer Umsetzung nach docs/qa03.md übernimmt der Workflow die QA02-Abfragen, die Branch-Reservierung, den Push und die Draft-Erstellung. Der Modellschritt bearbeitet ausschließlich lokale Dateien des geprüften Auftrags. Kein weiterer Agent darf parallel auf dem reservierten Branch schreiben. Bei Unterbrechung zuerst den letzten gesicherten Stand nach QA01 und QA02 prüfen.
