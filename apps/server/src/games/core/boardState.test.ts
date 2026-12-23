@@ -765,3 +765,42 @@ describe('N11-R2: right after a capture the mover stands alone on the target', (
     expect(clientAccepts(stacked, later)).toBe(true);
   });
 });
+
+describe('N11-R3: the field the mover left must have had room for it', () => {
+  const widened = (id: string): BoardGeometry => ({ ...GEOMETRY, fields: GEOMETRY.fields.map(f => (f.id === id ? { ...f, capacity: 2 } : f)) });
+  const viewOf = (state: BoardState, w: World) => JSON.parse(JSON.stringify(projectBoard({ role: 'VIEWER' }, state, { scope: sc(w.seq), sequence: w.seq, dice: w.dice, policy: ALLOW, release: 'FIGURES', stateVersion: 8 })));
+
+  it.each([['without a capture', 1, 't2', {}], ['with a capture', 2, 't3', { b1: 't3' }]] as Array<[string, number, string, Record<string, string>]>)('a figure standing on the full origin field right after a move %s is refused by loading, move, projection and the client schema; nothing is changed', (_name, face, to, at) => {
+    const w = world(face, { a1: 't1', ...at });
+    const moved = move(w, intentFor(w, 'a1', to)).state;
+    const good = viewOf(moved, w);
+    const damaged = deepFreeze({ ...clone(moved), figures: moved.figures.map(f => (f.id === 'a2' ? { ...f, at: 't1' } : { ...f })) }) as BoardState;
+    const before = JSON.stringify(damaged);
+    expect(parseBoardProjection(good).ok).toBe(true); // positive control: the undamaged stand
+    expect(issuesOf(() => parseBoardState(damaged))).toEqual(['LASTMOVE_CONFLICT']);
+    expect(codeOf(() => move({ ...w, board: damaged }, intentFor({ ...w, board: damaged }, 'a1', 't4')))).toBe('BOARD_STATE_INVALID');
+    expect(codeOf(() => viewOf(damaged, w))).toBe('BOARD_STATE_INVALID');
+    expect(parseBoardProjection({ ...good, figures: damaged.figures }).ok).toBe(false);
+    expect(JSON.stringify(damaged)).toBe(before);
+  });
+  it('positive controls: leaving a STACK (capacity 2, own or foreign neighbour) and leaving the start beside an own figure stay valid', () => {
+    for (const w of [world(1, { a1: 't1', a2: 't1' }, widened('t1')), world(1, { a1: 't3', b1: 't3' }, widened('t3')), world(1)]) {
+      const from = w.board.figures.find(f => f.id === 'a1')!.at;
+      const to = GEOMETRY.routes[0].route[GEOMETRY.routes[0].route.indexOf(from) + 1];
+      const state = move(w, intentFor(w, 'a1', to)).state;
+      expect(state.figures.filter(f => f.at === from)).toHaveLength(1);
+      expect(parseBoardState(JSON.parse(JSON.stringify(state)))).toEqual(state);
+      expect(parseBoardProjection(viewOf(state, w)).ok).toBe(true);
+    }
+  });
+  it('positive control: the same positions are regular once a LATER move brought the other figure to the vacated field', () => {
+    const w = world(1, { a1: 't1' });
+    const moved = move(w, intentFor(w, 'a1', 't2')).state;
+    let seq = w.seq;
+    for (let i = 0; i < 3; i++) seq = advanceTurnSequence(seq, { scope: sc(seq), expectedVersion: seq.version, expectedTurnNumber: seq.turnNumber, outcome: 'COMPLETE', eligibility: everyone(seq) }).state;
+    const later: World = { seq, dice: rollWith(openDice(seq, 'dice-4'), seq, 1), board: moved };
+    const state = move(later, intentFor(later, 'a2', 't1')).state;
+    expect(positions(state)).toMatchObject({ a1: 't2', a2: 't1' });
+    expect(parseBoardProjection(viewOf(state, later)).ok).toBe(true);
+  });
+});

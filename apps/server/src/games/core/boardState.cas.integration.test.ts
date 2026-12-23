@@ -509,6 +509,25 @@ describe('N11 integration: figure moves on the real CAS / receipt / state-event 
     for (const release of ['FIGURES', 'NONE'] as const) expect(() => project(after.stored, release)).toThrow('BOARD_STATE_INVALID');
   });
 
+  it('SQLite: N11-R3 a figure on the full field the last move left is refused after reloading by move and projection; nothing is written', async () => {
+    const { roomId } = await fixture({ face: 1 }, { a1: 't1' });
+    const initial = await load(roomId);
+    await handle(initial, roomId, 'a', intentOf(initial, 'a1', 't2'));
+    const committed = await load(roomId); // positive control: intentOf / boardOf parse the regular stand
+    const intent = intentOf(committed, 'a2', 't1');
+    await damage(roomId, b => ({ ...b, figures: b.figures.map(f => (f.id === 'a2' ? { ...f, at: 't1' } : f)) }));
+    const before = await snapshot(roomId);
+    let failure: unknown = null;
+    try { await sendReceipted(roomId, `cmd-${randomUUID()}`, intent, async () => handle(await load(roomId), roomId, 'a', intent)); } catch (error) { failure = error; }
+    expect(gameErrorCode(failure)).toBe('BOARD_STATE_INVALID');
+    const after = await snapshot(roomId);
+    expect(after.stored).toEqual(before.stored);
+    expect(after.events).toBe(before.events);
+    expect(after.receipts.filter(r => r.status === 'COMPLETED')).toEqual(before.receipts.filter(r => r.status === 'COMPLETED'));
+    const s = after.stored;
+    for (const release of ['FIGURES', 'NONE'] as const) expect(() => projectBoard(caller('a'), s.state.board, { scope: turnSequenceScopeOf(seqOf(s)), sequence: s.state.turnSequence, dice: s.state.dice, policy: ALLOW, release, stateVersion: s.revision })).toThrow('BOARD_STATE_INVALID');
+  });
+
   it('SQLite positive control: an UNDAMAGED history proceeds — a newer roll of the same process after an older spent one is usable, and the confirmed command stays a receipt replay', async () => {
     const { roomId } = await fixture({ face: 1, maxRolls: 2 });
     const stored0 = await load(roomId);

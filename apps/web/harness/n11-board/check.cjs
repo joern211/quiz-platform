@@ -463,7 +463,7 @@ const lastLog = s => s.log[s.log.length - 1];
     expect(next.ok === true, 'S13: the game continues from the stored state after the restart', next);
   });
 
-  // ── S16: a DAMAGED snapshot (N11-01, N11-R1, N11-R2): a last move that contradicts N8 / N9 is refused before anything is shown or moved ─────────────────────────────────
+  // ── S16: a DAMAGED snapshot (N11-01, N11-R1 to N11-R3): a last move that contradicts N8 / N9 is refused before anything is shown or moved ─────────────────────────────────
   await scenario('S16 damaged snapshot', async () => {
     await host({ type: 'reset', face: 1 });
     await delivered(P1, 'S16 P1');
@@ -475,9 +475,11 @@ const lastLog = s => s.log[s.log.length - 1];
       ['a roll the stored process has not made yet', { lastMove: { rollCount: 2 } }], ['a move from a turn the sequence has not reached', { lastMove: { turnNumber: 2 } }], ['steps that contradict the route', { lastMove: { steps: 3 } }],
       ['another process in this turn', { lastMove: { diceId: 'dice-other' } }], ['N11-R1 the stored value of the consumed roll contradicts the move', { values: [2] }],
       ['N11-R2 a figure left on the target of a full capture', { ...full, at: { a2: 't3' } }, { face: 3, to: 't3', next: 't4' }],
+      ['N11-R3 a figure on the full field the move left', { at: { a2: 't1' } }, { face: 1, to: 't2', next: 't3', start: { a1: 't1' } }],
     ];
-    for (const [name, patch, { face, to, next } = { face: 1, to: 't1', next: 't2' }] of kinds) {
+    for (const [name, patch, { face, to, next, start } = { face: 1, to: 't1', next: 't2' }] of kinds) {
       await host({ type: 'reset', face });
+      if (start) await host({ type: 'place', at: start });
       await delivered(P1, `S16 ${name} fresh`);
       await pick(P1, 'a1', to);
       await waitUntil(async () => (await state()).board.version === 1, 8000, `S16 ${name}: regular move stored`);

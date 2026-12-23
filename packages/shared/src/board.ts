@@ -171,7 +171,8 @@ export type BoardLastMove = z.infer<typeof BoardLastMoveSchema>;
  * its figure stands on the target; `to` lies strictly FORWARD of `from` on the mover's route and `steps` equals exactly that route distance; a capture happens only on a FULL field (captured figures = the field's capacity), every captured figure belongs to ANOTHER owner, could have
  * stood on that field (it lies on the victim's own route — which is also why a start or home field, exclusive to ONE owner by the geometry rules, can never be a capture field; no separate
  * check for it can be told apart from this one) and now stands on its owner's start. A capture resets ALL figures of the full field, so right after it the mover stands there ALONE, whatever
- * the capacity (N11-R2); stacking by a move WITHOUT a capture stays valid. Shared by the server (loading) and the client (projection).
+ * the capacity (N11-R2); stacking by a move WITHOUT a capture stays valid. The field the mover left had room for it as well: the figures standing there now
+ * plus the mover fit its capacity (N11-R3; captured figures never count there, their start is exclusive to their owner). Shared by the server (loading) and the client (projection).
  */
 export function boardLastMoveIssues(geometry: BoardGeometry, figures: readonly BoardFigure[], lastMove: BoardLastMove): BoardIssueCode[] {
   const conflict: BoardIssueCode[] = ['LASTMOVE_CONFLICT'];
@@ -181,9 +182,11 @@ export function boardLastMoveIssues(geometry: BoardGeometry, figures: readonly B
   if (mover === undefined || route === undefined || mover.at !== lastMove.to) return conflict;
   const from = route.indexOf(lastMove.from), to = route.indexOf(lastMove.to);
   if (from < 0 || to <= from || lastMove.steps !== to - from) return conflict;
+  const capacityOf = (id: string): number => geometry.fields.find(field => field.id === id)?.capacity ?? 0;
+  if (figures.filter(figure => figure.at === lastMove.from).length + 1 > capacityOf(lastMove.from)) return conflict; // the mover stood there too: the field would have been over its capacity before the move
   if (new Set(lastMove.captured).size !== lastMove.captured.length) return conflict;
   if (lastMove.captured.length === 0) return [];
-  if (geometry.fields.find(field => field.id === lastMove.to)?.capacity !== lastMove.captured.length) return conflict;
+  if (capacityOf(lastMove.to) !== lastMove.captured.length) return conflict;
   if (figures.some(figure => figure.id !== mover.id && figure.at === lastMove.to)) return conflict; // a figure left behind would mean the field held more than its capacity before the capture
   for (const id of lastMove.captured) {
     const victim = figures.find(figure => figure.id === id);
