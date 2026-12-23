@@ -9,6 +9,7 @@ import { createApp } from '../../app.js';
 import { createTestDatabase } from '../../test-helpers.js';
 import { createSessionCookie } from '../../auth/session.js';
 import { config } from '../../config/index.js';
+import { releaseGameClients } from './test-cleanup.js';
 import { connectGameClient, gameAck } from '../../test-socket-harness.js';
 import { socketIdentityMap } from '../../http/middleware/auth.js';
 import { cancelGeoTimer, handleGeoGame } from '../geo/index.js';
@@ -19,6 +20,7 @@ let nextCode = 730000;
 let failEventForRoom: string | undefined;
 let failScoreEventNth: { roomId: string; nth: number } | undefined;
 let questionOverride: string[] | undefined, roomExtras: Record<string, unknown> = {};
+afterEach(() => releaseGameClients(sockets, roomIds));
 afterEach(() => vi.restoreAllMocks());
 async function connect(auth?: string) { const s = await connectGameClient(origin, auth); sockets.push(s); return s; }
 beforeAll(async () => {

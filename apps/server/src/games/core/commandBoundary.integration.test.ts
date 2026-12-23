@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { CoreRuntimeProjectionSchema } from '@quiz/shared';
 import { PrismaClient } from '@prisma/client';
 import type { Socket } from 'socket.io-client';
@@ -10,6 +10,7 @@ import { createApp } from '../../app.js';
 import { createTestDatabase } from '../../test-helpers.js';
 import { createSessionCookie } from '../../auth/session.js';
 import { config } from '../../config/index.js';
+import { releaseGameClients } from './test-cleanup.js';
 import { connectGameClient, gameAck } from '../../test-socket-harness.js';
 import { socketIdentityMap } from '../../http/middleware/auth.js';
 import { cancelGeoTimer, handleGeoGame } from '../geo/index.js';
@@ -18,6 +19,7 @@ let db: PrismaClient, previous: PrismaClient | undefined, dir: string, app: Retu
 const sockets: Socket[] = [], roomIds: string[] = [];
 let nextCode = 610000;
 let beforeReceipt: (() => Promise<void>) | undefined;
+afterEach(() => releaseGameClients(sockets, roomIds));
 async function connect(auth?: string) { const s = await connectGameClient(origin, auth); sockets.push(s); return s; }
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'quiz-g1-')); const url = `file:${join(dir, 'test.db')}`;

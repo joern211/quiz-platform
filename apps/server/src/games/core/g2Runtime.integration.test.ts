@@ -10,6 +10,7 @@ import { createApp } from '../../app.js';
 import { createTestDatabase } from '../../test-helpers.js';
 import { createSessionCookie } from '../../auth/session.js';
 import { config } from '../../config/index.js';
+import { releaseGameClients } from './test-cleanup.js';
 import { connectGameClient, gameAck } from '../../test-socket-harness.js';
 import { serializeRoom } from '../../rooms/queue.js';
 import { socketIdentityMap } from '../../http/middleware/auth.js';
@@ -20,6 +21,7 @@ const sockets: Socket[] = [], roomIds: string[] = [];
 let nextCode = 710000;
 let failEventForRoom: string | undefined;
 const deadlines = new Map<string, { run: () => Promise<void>; handle: ReturnType<typeof setTimeout> }>();
+afterEach(() => releaseGameClients(sockets, roomIds));
 afterEach(() => vi.restoreAllMocks());
 async function connect(auth?: string) { const s = await connectGameClient(origin, auth); sockets.push(s); return s; }
 beforeAll(async () => {
