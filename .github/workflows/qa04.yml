@@ -16,8 +16,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  review:
+  inspect:
     if: >-
+      vars.QA04_MODE != 'github-comment' &&
+      github.repository == 'joern211/quiz-platform' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github/workflows
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Review-Berechtigung und bisherigen Stand prüfen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA04_MODE: manual
+        run: node scripts/qa04.mjs
+
+  request:
+    if: >-
+      vars.QA04_MODE == 'github-comment' &&
       github.repository == 'joern211/quiz-platform' && github.ref == 'refs/heads/main' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -43,5 +70,6 @@ jobs:
       - name: Review-Berechtigung und bisherigen Stand prüfen
         env:
           GH_TOKEN: ${{ github.token }}
+          QA04_PR: ${{ vars.QA04_PR }}
           QA04_MODE: ${{ vars.QA04_MODE }}
         run: node scripts/qa04.mjs

@@ -18,10 +18,10 @@ function guard(ok, message) {
 export function evidence(pr, head, base, reviews, inline, comments) {
   guard(Number.isSafeInteger(pr) && pr > 0 && sha.test(head) && sha.test(base) &&
     [reviews, inline, comments].every(Array.isArray), 'Fehlende Review-Daten');
-  const current = reviews.filter(r => codex(r) && r.commit_id === head &&
-    Number.isSafeInteger(r.id) && r.submitted_at && r.state !== 'DISMISSED');
+  const current = reviews.filter(r => codex(r) && r.commit_id === head);
   const links = [];
   for (const review of current) {
+    if (!Number.isSafeInteger(review.id) || !Number.isFinite(Date.parse(review.submitted_at))) continue;
     const notes = inline.filter(c => codex(c) && c.original_commit_id === head &&
       c.pull_request_review_id === review.id && Number.isSafeInteger(c.id));
     if (['APPROVED', 'CHANGES_REQUESTED'].includes(review.state) ||
@@ -133,6 +133,7 @@ export function inspect(env, event, get = api) {
 export function dispatch(env, event, request = api) {
   const first = inspect(env, event, request);
   if (first.state !== 'OFFEN') return first;
+  if (env.QA04_PR && env.QA04_PR !== String(first.number)) return { ...first, state: 'OFFEN' };
   if (env.QA04_MODE !== 'github-comment') return { ...first, state: 'MANUELL' };
   const id = Number(env.GITHUB_RUN_ID);
   const title = 'QA04 auto success ' + event.workflow_run.display_title;
@@ -143,8 +144,11 @@ export function dispatch(env, event, request = api) {
   const last = inspect(env, event, request);
   guard(JSON.stringify(first) === JSON.stringify(last), 'Stand während der Prüfung geändert');
   const pr = request('pulls/' + last.number);
+  guard(JSON.stringify(binding(pr, request)) === JSON.stringify(last.order),
+    'Auftrag inzwischen geändert');
   guard(pr.state === 'open' && pr.head.sha === last.head && pr.base.sha === last.base &&
-    pr.head.repo?.full_name === repo && pr.base.ref === 'main', 'PR inzwischen geändert');
+    pr.head.repo?.full_name === repo && pr.base.ref === 'main' && pr.base.repo?.full_name === repo &&
+    pr.number === last.number, 'PR inzwischen geändert');
   const body = '@codex review\n\n' + marker(last.number, last.head, last.base);
   const response = request('issues/' + last.number + '/comments', { body });
   guard(ownBot(response) && response.body === body, 'Keine Bestätigung der Anfrage');

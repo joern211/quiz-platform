@@ -167,3 +167,24 @@ test('a previous signed-in bot request marker does not bind a new head', () => {
   d.go();
   assert.equal(evidence(31, other, base, [], [], d.comments).state, 'OFFEN');
 });
+test('a configured pilot limits automatic comments to one PR', () => {
+  const d = fixture();
+  d.env.QA04_PR = '32';
+  assert.equal(d.go().state, 'OFFEN');
+  assert.equal(d.writes.length, 0);
+});
+test('a dismissed review is neither proof nor a reason to submit again', () => {
+  const d = fixture();
+  d.reviews.push({ ...formal, state: 'DISMISSED' });
+  assert.equal(d.go().state, 'OFFEN_UNKLAR');
+  assert.equal(d.writes.length, 0);
+});
+test('changed PR text before the last check cannot redirect the order', () => {
+  const d = fixture();
+  let reads = 0;
+  assert.throws(() => dispatch(d.env, d.event, (path, body) => {
+    if (path === 'pulls/31' && ++reads === 3) d.pr.body = 'changed';
+    return d.request(path, body);
+  }), /QA02/);
+  assert.equal(d.writes.length, 0);
+});
