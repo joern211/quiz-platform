@@ -14,6 +14,27 @@ function guard(ok, message) {
   if (!ok) throw Error(message);
 }
 
+function summaryState(pr, head, comments, current, inline, links) {
+  const unknown = { state: 'OFFEN_UNKLAR', links };
+  const bot = comments.filter(codex);
+  if (!bot.some(c => c.body?.includes('codex-review-state:'))) return null;
+  if (bot.length !== 1 || !Number.isSafeInteger(bot[0].id) || bot[0].id <= 0) return unknown;
+  const body = bot[0].body;
+  const match = /^<!-- codex-pull-request-review-summary -->\r?\n<!-- codex-review-state:v1 ({[^\r\n]+}) -->(?:\r?\n|$)/.exec(body);
+  if (!match || body.split('codex-review-state:').length !== 2) return unknown;
+  let code;
+  try { code = JSON.parse(match[1])?.code_review; } catch { return unknown; }
+  if (code?.commit_sha !== head || current.some(r => r.state === 'DISMISSED')) return unknown;
+  const result = state => ({ state, links: [...links,
+    'https://github.com/' + repo + '/pull/' + pr + '#issuecomment-' + bot[0].id] });
+  const { status, has_any_findings: any, has_unresolved_findings: open } = code;
+  if (status === 'running' && any === null && open === null) return result('REVIEW_LAEUFT');
+  if (status !== 'completed' || typeof any !== 'boolean' || typeof open !== 'boolean') return unknown;
+  if (!any && (open || current.some(r => r.state === 'CHANGES_REQUESTED') ||
+    inline.some(c => codex(c) && c.original_commit_id === head))) return unknown;
+  return result(!any ? 'REVIEW_OHNE_BEFUND' : open ? 'REVIEW_OFFENE_BEFUNDE' : 'REVIEW_BEFUNDE_ERLEDIGT');
+}
+
 // A general comment, a reaction or a quota notice cannot attest to a commit.
 export function evidence(pr, head, base, reviews, inline, comments) {
   guard(Number.isSafeInteger(pr) && pr > 0 && sha.test(head) && sha.test(base) &&
@@ -29,6 +50,8 @@ export function evidence(pr, head, base, reviews, inline, comments) {
       links.push('https://github.com/' + repo + '/pull/' + pr + '#pullrequestreview-' + review.id);
     }
   }
+  const summary = summaryState(pr, head, comments, current, inline, links);
+  if (summary) return summary;
   if (links.length) return { state: 'REVIEW_BELEGT', links };
   if (current.length || inline.some(c => codex(c) && c.original_commit_id === head))
     return { state: 'OFFEN_UNKLAR', links };
@@ -73,6 +96,23 @@ export function binding(pr, get) {
   return checked;
 }
 
+class ManualCheck extends Error {
+  constructor(pr, paths) {
+    super('Prüfdefinition geändert');
+    this.report = { state: 'MANUELLE_SPERRE', number: pr.number, head: pr.head.sha,
+      base: pr.base.sha, paths, links: [] };
+  }
+}
+
+// Only the reporting boundary may turn this specific stop into a handoff.
+// checkCI and checkedJobs must still reject it for every automated consumer.
+export function handoff(env, event, get = api) {
+  try { return dispatch(env, event, get); } catch (error) {
+    if (!(error instanceof ManualCheck)) throw error;
+    return error.report;
+  }
+}
+
 export function checkedJobs(run, pr, get, conclusion) {
   const head = pr.head.sha, base = pr.base.sha;
   guard(run.event === 'pull_request' && run.path === '.github/workflows/ci.yml' &&
@@ -89,25 +129,31 @@ export function checkedJobs(run, pr, get, conclusion) {
   guard(latest?.id === run.id && latest.run_attempt === run.run_attempt &&
     latest.status === 'completed' && latest.conclusion === conclusion, 'Neuerer oder offener CI-Lauf');
   const jobs = list(get, 'actions/runs/' + run.id + '/jobs?filter=latest', 'jobs');
+  if (conclusion === 'success') requireSuccess(jobs, pr);
+  const changed = [];
   // Inspect metadata only. Never fetch a PR checkout, executable or artifact into the runner.
   for (const path of ['.github/workflows/ci.yml', 'scripts/qa01.mjs']) {
     const trusted = get('contents/' + path + '?ref=' + base);
     const proposed = get('contents/' + path + '?ref=' + head);
     guard(trusted.type === 'file' && proposed.type === 'file' && sha.test(trusted.sha) &&
-      proposed.sha === trusted.sha, 'CI-Definition geändert. Manuelle Prüfung erforderlich');
+      sha.test(proposed.sha), 'Prüfdefinition nicht verifizierbar');
+    if (proposed.sha !== trusted.sha) changed.push(path);
   }
+  if (changed.length) throw new ManualCheck(pr, changed);
   return jobs;
 }
 
 export function checkCI(run, pr, get) {
-  const jobs = checkedJobs(run, pr, get, 'success');
+  return checkedJobs(run, pr, get, 'success');
+}
+
+function requireSuccess(jobs, pr) {
   for (const [name, step] of [['CI', 'Web tests'], ['E2E', 'Run Chromium E2E suite'], ['QA01', 'Record actual outcomes']]) {
     const found = jobs.filter(j => j.name === name);
     guard(found.length === 1 && found[0].head_sha === pr.head.sha && found[0].status === 'completed' &&
       found[0].conclusion === 'success' && found[0].steps.some(s => s.name === step && s.conclusion === 'success'),
     'Unvollständige Prüfungen');
   }
-  return jobs;
 }
 
 export function inspect(env, event, get = api) {
@@ -128,8 +174,8 @@ export function inspect(env, event, get = api) {
     pr.head.repo?.full_name === repo && pr.base.repo?.full_name === repo && pr.base.ref === 'main' &&
     pr.base.sha === env.GITHUB_SHA && pr.base.sha === match[3] && pr.head.sha === match[2] &&
     ((pr.user?.id === 330038437 && pr.user.type === 'User') || ownBot(pr)), 'PR nicht berechtigt');
-  checkCI(run, pr, get);
   const order = binding(pr, get);
+  checkCI(run, pr, get);
   const report = evidence(number, pr.head.sha, pr.base.sha,
     list(get, 'pulls/' + number + '/reviews'), list(get, 'pulls/' + number + '/comments'),
     list(get, 'issues/' + number + '/comments'));
@@ -162,13 +208,20 @@ export function dispatch(env, event, request = api) {
 }
 
 export function describe(report) {
+  if (report.state === 'MANUELLE_SPERRE') return 'OFFEN · Automatik gesperrt. Geänderte Prüfdefinition für PR #' +
+    report.number + ' (' + report.base + ' → ' + report.head + '). Diff manuell prüfen und vorhandene Reviews abgleichen. Dateien ' +
+    report.paths.join(', ') + '. Keine Freigabe und keine automatische Anfrage.';
   const messages = {
+    REVIEW_LAEUFT: 'OFFEN – Codex prüft diesen Commit bereits. Keine zweite Anfrage.',
+    REVIEW_OHNE_BEFUND: 'Codex meldet für diesen Commit keine Befunde. Keine Merge-Freigabe.',
+    REVIEW_OFFENE_BEFUNDE: 'Codex meldet offene Befunde. Aktuelle Threads prüfen.',
+    REVIEW_BEFUNDE_ERLEDIGT: 'Codex meldet Befunde ohne offene Punkte. Erledigung manuell prüfen.',
     REVIEW_BELEGT: 'Codex-Review am Commit belegt. Befunde prüfen, keine Merge-Freigabe.',
     OFFEN_UNKLAR: 'OFFEN – Signal ohne eindeutiges Ergebnis. PR und Kontingent prüfen. Keine Wiederholung.',
     OFFEN_ANGEFRAGT: 'OFFEN – Anfrage vorhanden. Eine Antwort für diesen Commit fehlt.',
     OFFEN_VORLAUF: 'OFFEN – früherer Lauf zum selben Stand. Vor einer manuellen Anfrage den PR prüfen.',
     OFFEN: 'OFFEN – kein belegtes Codex-Review.',
-    MANUELL: 'OFFEN – vorab PR-Stand und bestehende Reviews prüfen. Bei deaktivierten parallelen Auslösern einmal selbst im PR `@codex review` kommentieren.'
+    MANUELL: 'OFFEN – vorab PR-Stand und bestehende Reviews prüfen. Bei automatischem Review beim Draft-Wechsel abwarten. Nur ohne andere Auslöser einmal im PR `@codex review` kommentieren.'
   };
   return [messages[report.state], ...report.links].join('\n');
 }
@@ -181,7 +234,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     let summary;
     try {
-      const report = dispatch(process.env, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')));
+      const report = handoff(process.env, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')));
+      if (report.state === 'MANUELLE_SPERRE') process.stdout.write('::warning::' + describe(report) + '\n');
       summary = '### QA04 · PR #' + report.number + ' · `' + report.head + '`\n\n' + describe(report);
     } catch {
       summary = '### QA04 · OFFEN\n\nNachweis fehlt oder Stand, Berechtigung oder Anfrage unklar. CI, Freigabe und PR prüfen. Keine automatische Wiederholung.';

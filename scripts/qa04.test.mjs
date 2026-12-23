@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkOrder } from './qa02.mjs';
-import { dispatch, evidence } from './qa04.mjs';
+import { dispatch, evidence, handoff, describe } from './qa04.mjs';
 import { fixture, head, base, other, owner, codex, formal, note, repo } from './qa04.fixture.mjs';
 
 test('approved draft with empty GitHub mapping sends one comment and stays open', () => {
@@ -123,4 +123,55 @@ test('changed PR text before the last check cannot redirect the order', () => {
     return d.request(path, body);
   }), /QA02/);
   assert.equal(d.writes.length, 0);
+});
+
+test('PR 49: manual handoff only at reporting boundary', () => {
+  const d = fixture();
+  d.changed = true;
+  const report = handoff(d.env, d.event, d.request);
+  assert.equal(report.state, 'MANUELLE_SPERRE');
+  for (const word of ['#31', base, head, 'ci.yml', 'scripts/qa01.mjs', 'manuell']) assert.ok(describe(report).includes(word));
+  assert.throws(d.go);
+  assert.equal(d.writes.length, 0);
+  d.approvals.length = 0;
+  assert.throws(() => handoff(d.env, d.event, d.request), /QA02/);
+});
+test('technical errors are not manual handoffs', () => {
+  const d = fixture();
+  d.changed = true;
+  assert.throws(() => handoff(d.env, d.event, p => p.startsWith('contents/') ? {} : d.request(p)));
+  d.jobs.pop();
+  assert.throws(() => handoff(d.env, d.event, d.request), /Unvollständige/);
+});
+
+function summary(status = 'completed', any = false, open = false, commit = head) {
+  const data = { code_review: { status, commit_sha: commit, has_any_findings: any, has_unresolved_findings: open },
+    security_review: { status: 'completed', commit_sha: head } };
+  return { id: 501, user: codex, body: '<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ' +
+    JSON.stringify(data) + ' -->\n\nDetails' };
+}
+for (const [state, comment] of [
+  ['REVIEW_LAEUFT', summary('running', null, null)],
+  ['REVIEW_OHNE_BEFUND', summary()],
+  ['REVIEW_OFFENE_BEFUNDE', summary('completed', true, true)],
+  ['REVIEW_BEFUNDE_ERLEDIGT', summary('completed', true, false)]
+]) test('PR 47/49 summary ' + state, () => {
+  const d = fixture();
+  d.comments.push(comment);
+  const result = d.go();
+  assert.equal(result.state, state);
+  assert.match(describe(result), /#issuecomment-501/);
+  assert.equal(d.writes.length, 0);
+});
+test('ambiguous summaries cannot prove completion or trigger retries', () => {
+  for (const rows of [[summary('failed')], [summary(null, null, null, null)], [summary('completed', false, false, other)],
+    [summary('completed', false, true)], [summary(), summary()], [summary(), { user: codex, body: 'usage limit' }],
+    [{ ...summary(), body: summary().body.replace('{"code', '{bad"code') }]]) {
+    const d = fixture();
+    d.comments.push(...rows);
+    assert.equal(d.go().state, 'OFFEN_UNKLAR');
+    assert.equal(d.writes.length, 0);
+  }
+  assert.equal(evidence(31, head, base, [], [], [{ ...summary(), user: owner }]).state, 'OFFEN');
+  assert.equal(evidence(31, head, base, [formal], [note], [summary()]).state, 'OFFEN_UNKLAR');
 });
