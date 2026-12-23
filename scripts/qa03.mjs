@@ -29,7 +29,7 @@ export function verify(env, event, request = api) {
     comment.user?.id === owner && comment.user.type === 'User' &&
     comment.created_at === comment.updated_at, 'Kein zulässiger Start');
   const current = checkOrder(issue.number, request, issue);
-  ensure(current.status === 'FREIGEGEBEN' && current.approvalId === comment.id &&
+  ensure(!current.hold && current.status === 'FREIGEGEBEN' && current.approvalId === comment.id &&
     current.command === comment.body && issue.title.startsWith('[QA02/' + current.paket + '] '),
   'Keine aktuelle Freigabe für dieses Ereignis');
   ensure(request('git/ref/heads/main').object.sha === env.GITHUB_SHA, 'main hat sich geändert');
@@ -72,7 +72,7 @@ export function validateFiles(files) {
 }
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-function collect(base) {
+export function collect(base) {
   ensure(git('rev-parse', 'HEAD').trim() === base, 'Lokaler Stand wurde verändert');
   const names = new Set([...git('diff', '--name-only', '--no-renames', '-z', base).split('\0'),
     ...git('ls-files', '-o', '--exclude-standard', '-z').split('\0')].filter(Boolean));
@@ -88,7 +88,7 @@ export function publish(ctx, data, recheck, request = api) {
     'Fremder Arbeitsstand');
   const files = validateFiles(data.files);
   const guard = expected => {
-    const now = recheck();
+    const now = recheck(expected);
     ensure(now.digest === ctx.digest && now.approval === ctx.approval && now.base === ctx.base &&
       now.number === ctx.number && head(ctx, request) === expected, 'Freigabe oder Branch hat sich geändert');
   };

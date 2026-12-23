@@ -57,7 +57,7 @@ export function list(get, path, key) {
   throw Error('Seitenlimit erreicht');
 }
 
-export function binding(pr, get) {
+export function binding(pr, get, pauseId) {
   const branch = pr.head.ref;
   const text = pr.body ?? '';
   const generated = /^qa03\/issue-([1-9]\d*)$/.exec(branch);
@@ -67,7 +67,7 @@ export function binding(pr, get) {
   guard(refs.length === 1 && digests.length === 1 && (!ownBot(pr) || generated) &&
     (!generated || generated[1] === refs[0][1]), 'QA02-Verknüpfung unklar');
   const checked = checkOrder(Number(refs[0][1]), get);
-  guard(checked.status === 'FREIGEGEBEN' && checked.digest === digests[0][1] &&
+  guard(checked.hold === pauseId && checked.status === 'FREIGEGEBEN' && checked.digest === digests[0][1] &&
     (!generated || pr.title === checked.paket + ' · Auftrag #' + checked.number),
   'Keine aktuelle QA02-Freigabe');
   return checked;
