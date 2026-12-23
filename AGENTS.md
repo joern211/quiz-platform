@@ -1,0 +1,13 @@
+# Online Quiz Plattform
+
+## Arbeitsweise
+- Lies zuerst den Auftrag und die für das Paket geltenden Regeln, Übergaben und Tests. Unterscheide getestete Grundlagen von spielbaren Engines.
+- Prüfe bei jedem Start den aktuellen Remote-Head, den lokalen Arbeitsbaum, den letzten CI-Lauf und offene Review-Punkte. Für die Übersicht mit gh und jq nutze `bash scripts/qa01-resume.sh PR_NUMMER`.
+- Arbeite pro PR mit einem schreibenden Agenten. Bewahre fremde Arbeit. Teile große Pakete in unabhängig prüfbare Schritte. Sichere nach jedem abgeschlossenen Schritt einen kleinen Commit auf dem freigegebenen Arbeitsbranch, sofern autorisiert und möglich. Halte Ergebnis, tatsächlich gelaufene Tests und nächsten Schritt in der Commit-Beschreibung oder der Paketübergabe fest.
+- Bei Limit, fehlender Anmeldung oder wiederholtem Infrastrukturfehler pausieren. Kein API-Ersatz, keine Endlosschleife, kein automatischer Merge, kein Force-Push. Verifiziere nach dem Neustart, welche Änderungen auf GitHub angekommen sind. Fehlende Nachweise bleiben offen.
+- Bei Fehlerkorrekturen prüfe das gemeinsame Verhalten aller betroffenen Spielmodule und Rollen. Bestehende Prüfungen nicht abschwächen. Keine neuen Spielregeln erfinden.
+
+## Review guidelines
+- Prüfe insbesondere Berechtigungen, geheime Daten in Projektionen, Wiederbeitritt, doppelte Aktionen, parallele Räume, Persistenz, Wiederanlauf und die Trennung von Test- und Produktdaten.
+- Prüfe bei Workflow-Änderungen Rechte, Kosten, Abbruch, ausbleibende Ergebnisse und veraltete Commit-Bezüge. Ein grüner Testlauf ersetzt keine fachliche Prüfung.
+- Nenne pro Befund betroffene Stelle, Auswirkung, Reproduktion und fehlenden Regressionstest. Kennzeichne ungetestete Bereiche ehrlich. Berichte auf Deutsch.
