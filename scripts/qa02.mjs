@@ -104,7 +104,13 @@ export function checkOrder(number, request = api, expected) {
   const current = request(path);
   requireValid(['id', 'number', 'title', 'body', 'state', 'updated_at', 'html_url']
     .every(key => issue[key] === current[key]), 'Issue während der Prüfung geändert');
-  return { status, paket: order.paket, number, url: issue.html_url, command, digest,
+  // A QA06 hold cannot grant QA02 approval. A ready signal alone never lifts it.
+  const hold = comments.slice(comments.lastIndexOf(last) + 1).filter(c =>
+    c.user?.id === owner && c.user.type === 'User' && /^\/qa06\s+pause(?:\s|$)/.test(c.body?.trim())).at(-1);
+  const released = hold && comments.slice(comments.lastIndexOf(hold) + 1).some(c =>
+    c.user?.id === owner && c.user.type === 'User' && c.created_at && c.created_at === c.updated_at &&
+    c.body === '/qa06 ende ' + hold.id);
+  return { ...(hold && !released ? { hold: hold.id || -1 } : {}), status, paket: order.paket, number, url: issue.html_url, command, digest,
     ...(status === 'FREIGEGEBEN' ? { approvalId: last.id } : {}) };
 }
 

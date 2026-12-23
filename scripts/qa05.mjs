@@ -47,14 +47,20 @@ function snapshot(pr, get) {
   }));
 }
 
-export function inspect(env, event, io, reserved = false) {
+export function inspect(env, event, io, reserved = false, resume) {
   const { get } = io;
-  const number = Number(env.QA05_PR), source = event.workflow_run;
+  const number = Number(env.QA05_PR);
+  const source = resume ? get('actions/runs/' + resume.ci) : event.workflow_run;
+  guard(resume ? env.GITHUB_EVENT_NAME === 'issue_comment' && event.action === 'created' &&
+    env.GITHUB_ACTOR_ID === '330038437' && env.QA06_MODE === 'subscription-only' &&
+    event.comment.body === '/qa06 bereit ' + resume.pause && resume.pr === number &&
+    source.event === 'pull_request' && source.id === resume.ci :
+    env.GITHUB_EVENT_NAME === 'workflow_run' && event.action === 'completed', 'Ungültiges Ereignis');
   guard(env.GITHUB_REPOSITORY === repo && env.GITHUB_REF === 'refs/heads/main' &&
-    env.GITHUB_EVENT_NAME === 'workflow_run' && env.GITHUB_RUN_ATTEMPT === '1' &&
+    env.GITHUB_RUN_ATTEMPT === '1' &&
     env.QA05_MODE === 'subscription-only' && env.QA03_MODE === 'subscription-only' &&
     Number.isSafeInteger(number) && number > 0 && /^[1-9]\d*$/.test(env.GITHUB_RUN_ID) &&
-    event.action === 'completed' && source.head_repository.full_name === repo &&
+    source.head_repository.full_name === repo &&
     Number.isSafeInteger(source.id) && ['pull_request', 'pull_request_review'].includes(source.event),
   'Kein Pilot oder unerlaubter Auslöser');
   const pr = get('pulls/' + number);
@@ -77,7 +83,7 @@ export function inspect(env, event, io, reserved = false) {
   const keys = proof.test ? [hash(proof.test)] :
     proof.notes.map(n => hash([n.path, n.body.replace(/\s+/g, ' ').toLowerCase()]));
   guard(!previous || !keys.some(k => previous.keys.includes(k)), 'Identischer Fehler');
-  const order = binding(pr, get);
+  const order = binding(pr, get, resume?.pause);
   const issue = get('issues/' + order.number);
   guard(hash([repo, order.number, issue.title, issue.body]) === order.digest &&
     env.QA05_PILOT === (previous?.head ?? head) + '/' + order.approvalId, 'Pilotfreigabe passt nicht');
@@ -97,8 +103,8 @@ export function inspect(env, event, io, reserved = false) {
   return { mark, files, allowed, proof, order: issue.body };
 }
 
-export function claim(env, event, io) {
-  const ctx = inspect(env, event, io);
+export function claim(env, event, io, resume) {
+  const ctx = inspect(env, event, io, false, resume);
   if (!ctx) return null;
   const m = ctx.mark;
   const tag = prefix(m.number) + m.slot;
@@ -113,9 +119,9 @@ export function claim(env, event, io) {
 
 const mutation = 'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}';
 
-export function publish(env, event, io, output) {
+export function publish(env, event, io, output, resume) {
   const files = validateFiles(output.files);
-  const ctx = inspect(env, event, io, true);
+  const ctx = inspect(env, event, io, true, resume);
   const m = ctx.mark;
   guard(output.head === m.head && files.every(f => ctx.allowed.includes(f.path) && f.content.trim() &&
     f.content.trim() !== ctx.files.find(x => x.path === f.path).content.trim()), 'Kein Fortschritt oder falscher Pfad');

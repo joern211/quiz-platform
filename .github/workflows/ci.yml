@@ -39,6 +39,7 @@ jobs:
           node --test scripts/qa03.test.mjs
           node --test scripts/qa04.test.mjs
           node --test scripts/qa05.test.mjs
+          node --test scripts/qa06.test.mjs
           bash scripts/qa01-resume.test.sh
 
       - name: Enable Corepack

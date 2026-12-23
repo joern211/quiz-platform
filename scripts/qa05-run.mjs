@@ -12,7 +12,7 @@ function gh(path, data) {
   return execFileSync('gh', ['api', '--hostname', 'github.com', path, ...(data ? ['--input', '-'] : [])],
     { input: JSON.stringify(data), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 16777216 });
 }
-const io = {
+export const io = {
   get: api,
   logs: id => gh('repos/joern211/quiz-platform/actions/jobs/' + id + '/logs'),
   graph(query, variables) {
