@@ -1,0 +1,93 @@
+name: QA02 Arbeitsauftrag
+on:
+  workflow_dispatch:
+    inputs:
+      aktion:
+        type: choice
+        description: Aktion
+        options: [Vorschau, Erstellen, Prüfen]
+        default: Vorschau
+        required: true
+      paket:
+        description: 'Paketkennung, zum Prüfen stattdessen die Issue-Nummer'
+        type: string
+        required: true
+      titel:
+        description: Kurzbezeichnung
+        type: string
+      ziel:
+        description: Gewünschtes Ergebnis
+        type: string
+      umfang:
+        description: Was soll umgesetzt werden?
+        type: string
+      grenzen:
+        description: Was bleibt ausgeschlossen?
+        type: string
+      abnahme:
+        description: Messbare Abnahmekriterien
+        type: string
+      tests:
+        description: Erforderliche Testnachweise
+        type: string
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  inspect:
+    if: >-
+      github.repository == 'joern211/quiz-platform' && github.ref == 'refs/heads/main' &&
+      github.actor_id == '330038437' && github.triggering_actor == 'joern211' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.aktion != 'Erstellen') ||
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      startsWith(github.event.issue.title, '[QA02/') && startsWith(github.event.comment.body, '/qa02')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Vorschau
+        if: inputs.aktion == 'Vorschau'
+        env:
+          QA_ORDER: ${{ toJSON(inputs) }}
+        run: node scripts/qa02.mjs preview
+      - name: Freigabe lesen
+        if: github.event_name == 'issue_comment' || inputs.aktion == 'Prüfen'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number || inputs.paket }}
+        run: node scripts/qa02.mjs check "$ISSUE"
+
+  create:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.aktion == 'Erstellen' &&
+      github.repository == 'joern211/quiz-platform' && github.ref == 'refs/heads/main' &&
+      github.actor_id == '330038437' && github.triggering_actor == 'joern211'
+    concurrency:
+      group: qa02-create-${{ inputs.paket }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Auftrag einmalig anlegen
+        env:
+          QA_ORDER: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/qa02.mjs create
