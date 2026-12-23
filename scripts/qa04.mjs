@@ -6,9 +6,9 @@ import { api, checkOrder } from './qa02.mjs';
 const repo = 'joern211/quiz-platform';
 const ci = 'actions/workflows/ci.yml';
 const sha = /^[a-f0-9]{40}$/;
-const codex = x => x.user?.id === 199175422 && x.user.type === 'Bot' &&
+export const codex = x => x.user?.id === 199175422 && x.user.type === 'Bot' &&
   x.user.login === 'chatgpt-codex-connector[bot]';
-const ownBot = x => x.user?.id === 41898282 && x.user.login === 'github-actions[bot]' && x.user.type === 'Bot';
+export const ownBot = x => x.user?.id === 41898282 && x.user.login === 'github-actions[bot]' && x.user.type === 'Bot';
 const marker = (pr, head, base) => '<!-- qa04:v1 ' + pr + ' ' + head + ' ' + base + ' -->';
 function guard(ok, message) {
   if (!ok) throw Error(message);
@@ -42,7 +42,7 @@ export function evidence(pr, head, base, reviews, inline, comments) {
   return { state: 'OFFEN', links };
 }
 
-function list(get, path, key) {
+export function list(get, path, key) {
   const all = [];
   for (let page = 1; page <= 50; page++) {
     const result = get(path + (path.includes('?') ? '&' : '?') + 'per_page=100&page=' + page);
@@ -73,13 +73,13 @@ export function binding(pr, get) {
   return checked;
 }
 
-function checkCI(run, pr, get) {
+export function checkedJobs(run, pr, get, conclusion) {
   const head = pr.head.sha, base = pr.base.sha;
   guard(run.event === 'pull_request' && run.path === '.github/workflows/ci.yml' &&
     run.repository?.full_name === repo && run.head_repository?.full_name === repo &&
-    run.status === 'completed' && run.conclusion === 'success' && run.head_sha === head &&
+    run.status === 'completed' && run.conclusion === conclusion && run.head_sha === head &&
     run.head_branch === pr.head.ref && run.display_title === 'CI PR ' + pr.number + ' ' + head + ' ' + base,
-  'CI nicht erfolgreich oder veraltet');
+  'CI-Ergebnis unpassend oder veraltet');
   const mapped = run.pull_requests;
   guard(Array.isArray(mapped) && (mapped.length === 0 || (mapped.length === 1 &&
     mapped[0].number === pr.number && mapped[0].head.sha === head && mapped[0].base.sha === base)),
@@ -87,14 +87,8 @@ function checkCI(run, pr, get) {
   const runs = list(get, ci + '/runs?event=pull_request&head_sha=' + head, 'workflow_runs');
   const latest = runs.filter(r => r.head_branch === pr.head.ref).sort((a, b) => b.id - a.id)[0];
   guard(latest?.id === run.id && latest.run_attempt === run.run_attempt &&
-    latest.status === 'completed' && latest.conclusion === 'success', 'Neuerer oder offener CI-Lauf');
+    latest.status === 'completed' && latest.conclusion === conclusion, 'Neuerer oder offener CI-Lauf');
   const jobs = list(get, 'actions/runs/' + run.id + '/jobs?filter=latest', 'jobs');
-  for (const [name, step] of [['CI', 'Web tests'], ['E2E', 'Run Chromium E2E suite'], ['QA01', 'Record actual outcomes']]) {
-    const found = jobs.filter(j => j.name === name);
-    guard(found.length === 1 && found[0].head_sha === head && found[0].status === 'completed' &&
-      found[0].conclusion === 'success' && found[0].steps.some(s => s.name === step && s.conclusion === 'success'),
-    'Unvollständige Prüfungen');
-  }
   // Inspect metadata only. Never fetch a PR checkout, executable or artifact into the runner.
   for (const path of ['.github/workflows/ci.yml', 'scripts/qa01.mjs']) {
     const trusted = get('contents/' + path + '?ref=' + base);
@@ -102,6 +96,18 @@ function checkCI(run, pr, get) {
     guard(trusted.type === 'file' && proposed.type === 'file' && sha.test(trusted.sha) &&
       proposed.sha === trusted.sha, 'CI-Definition geändert. Manuelle Prüfung erforderlich');
   }
+  return jobs;
+}
+
+export function checkCI(run, pr, get) {
+  const jobs = checkedJobs(run, pr, get, 'success');
+  for (const [name, step] of [['CI', 'Web tests'], ['E2E', 'Run Chromium E2E suite'], ['QA01', 'Record actual outcomes']]) {
+    const found = jobs.filter(j => j.name === name);
+    guard(found.length === 1 && found[0].head_sha === pr.head.sha && found[0].status === 'completed' &&
+      found[0].conclusion === 'success' && found[0].steps.some(s => s.name === step && s.conclusion === 'success'),
+    'Unvollständige Prüfungen');
+  }
+  return jobs;
 }
 
 export function inspect(env, event, get = api) {

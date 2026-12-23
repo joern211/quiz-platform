@@ -10,6 +10,8 @@ gh() {
       echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":true,"comments":{"nodes":[{"bodyText":"CLOSED"}]}}]}}}}}'
       echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer"},"bodyText":"FIRST","originalCommit":{"oid":"'$head_id'"}}]}},{"isResolved":false,"isOutdated":true,"comments":{"nodes":[{"bodyText":"SECOND"}]}}]}}}}}'
       ;;
+    *git/matching-refs*) echo '[{"object":{"sha":"'$head_id'"}}]' ;;
+    *git/tags*) jq -n --arg head "$head_id" '{message:({slot:1,cause:"Web tests",head:$head,run:"567"}|tojson)}' ;;
     *commits*) echo "abc test" ;;
     *reviews*) echo '[{"id":89,"user":{"type":"Bot","id":199175422,"login":"chatgpt-codex-connector[bot]"},"commit_id":"'$head_id'","state":"COMMENTED","submitted_at":"2026-01-01T10:00:00Z"}]' ;;
     *pulls/42/comments*) echo '[{"id":43,"user":{"type":"Bot","id":199175422,"login":"chatgpt-codex-connector[bot]"},"original_commit_id":"'$head_id'","pull_request_review_id":89}]' ;;
@@ -18,7 +20,7 @@ gh() {
     *pulls/42)
       if [[ $mode == moved && -e $marker ]]; then echo '{}'; return; fi
       touch "$marker"
-      echo '{"state":"open","head":{"repo":{"full_name":"joern211/quiz-platform"},"ref":"test","sha":"'$head_id'"},"base":{"ref":"main","sha":"'$base_id'"}}'
+      echo '{"state":"open","head":{"repo":{"full_name":"joern211/quiz-platform"},"ref":"qa03/issue-12","sha":"'$head_id'"},"base":{"ref":"main","sha":"'$base_id'"}}'
       ;;
     *) return 1 ;;
   esac
@@ -29,7 +31,7 @@ export marker="$fixture/seen"
 trap 'rm -f "$marker"; rmdir "${marker%/*}"' EXIT
 script=$(dirname "$0")/qa01-resume.sh
 out=$(mode=ok bash "$script" 42)
-[[ $out == *RIGHT*failure*pullrequestreview-89* && $out != *WRONG* && $out != *CLOSED* && $out == *aktuell*FIRST*veraltet*SECOND* ]]
+[[ $out == *"Web tests"*runs/567*"Stand unverändert"* && $out == *RIGHT*failure*pullrequestreview-89* && $out != *WRONG* && $out != *CLOSED* && $out == *aktuell*FIRST*veraltet*SECOND* ]]
 for scenario in moved unavailable; do
   rm -f "$marker"
   if mode=$scenario bash "$script" 42 >/dev/null 2>&1; then exit 1; fi

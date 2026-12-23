@@ -1,0 +1,131 @@
+import { createHash } from 'node:crypto';
+import { Buffer } from 'node:buffer';
+import { validateFiles } from './qa03.mjs';
+import { binding, ownBot, list } from './qa04.mjs';
+import { guard, evidence } from './qa05-evidence.mjs';
+
+const repo = 'joern211/quiz-platform';
+const sha = /^[a-f0-9]{40}$/;
+const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+const prefix = number => 'qa05/pr-' + number + '/';
+const headline = m => 'QA05 #' + m.number + ' · ' + m.slot + '/2 · ' + m.cause;
+const editable = path => !/(?:^|[./_-])(?:tests?|specs?|__tests__|fixtures?|mocks?|e2e|__mocks__|snapshots?)(?:[./_-]|$)/i.test(path);
+
+function history(number, get) {
+  const refs = get('git/matching-refs/tags/' + prefix(number));
+  guard(Array.isArray(refs) && refs.length <= 2, 'Unklares Budget');
+  return refs.map(({ ref, object }, index) => {
+    const name = prefix(number) + (index + 1);
+    guard(ref === 'refs/tags/' + name && object.type === 'tag' && sha.test(object.sha), 'Versuchsmarke fehlt');
+    const tag = get('git/tags/' + object.sha);
+    const m = JSON.parse(tag.message);
+    guard(tag.tag === name && tag.sha === object.sha && tag.object.type === 'commit' &&
+      tag.object.sha === m.head && sha.test(m.head) && m.slot === index + 1 && m.number === number &&
+      Array.isArray(m.keys) && m.keys.length > 0, 'Ungültige Versuchsmarke');
+    return m;
+  });
+}
+
+// Never check out a PR tree. Only read bounded regular blobs at their immutable IDs.
+function snapshot(pr, get) {
+  const changes = list(get, 'pulls/' + pr.number + '/files');
+  guard(changes.length === pr.changed_files && changes.every(c => ['modified', 'added'].includes(c.status)),
+    'Änderungen nicht vollständig oder außerhalb QA03');
+  validateFiles(changes.map(c => ({ path: c.filename, content: '' })));
+  const tree = get('git/trees/' + pr.head.sha + '?recursive=1');
+  guard(tree.truncated === false, 'Baum unvollständig');
+  let size = 0;
+  return validateFiles(changes.map(({ filename: path, sha: id }) => {
+    const item = tree.tree.find(t => t.path === path);
+    guard(item?.type === 'blob' && item.mode === '100644' && sha.test(id) && item.sha === id &&
+      (size += item.size) <= 524288, 'Kein regulärer Text');
+    const blob = get('git/blobs/' + id);
+    guard(blob.encoding === 'base64' && blob.sha === id, 'Blob fehlt');
+    const bytes = Buffer.from(blob.content, 'base64');
+    guard(bytes.toString().length > 0 && bytes.equals(Buffer.from(bytes.toString())), 'Kein UTF-8-Text');
+    return { path, content: bytes.toString() };
+  }));
+}
+
+export function inspect(env, event, io, reserved = false) {
+  const { get } = io;
+  const number = Number(env.QA05_PR), source = event.workflow_run;
+  guard(env.GITHUB_REPOSITORY === repo && env.GITHUB_REF === 'refs/heads/main' &&
+    env.GITHUB_EVENT_NAME === 'workflow_run' && env.GITHUB_RUN_ATTEMPT === '1' &&
+    env.QA05_MODE === 'subscription-only' && env.QA03_MODE === 'subscription-only' &&
+    Number.isSafeInteger(number) && number > 0 && /^[1-9]\d*$/.test(env.GITHUB_RUN_ID) &&
+    event.action === 'completed' && source.head_repository.full_name === repo &&
+    Number.isSafeInteger(source.id) && ['pull_request', 'pull_request_review'].includes(source.event),
+  'Kein Pilot oder unerlaubter Auslöser');
+  const pr = get('pulls/' + number);
+  const branch = pr.head.ref, head = pr.head.sha, base = pr.base.sha;
+  guard(pr.number === number && ownBot(pr) && pr.draft === true && pr.merged === false && pr.state === 'open' &&
+    pr.base.ref === 'main' && pr.base.repo.full_name === repo && pr.head.repo.full_name === repo &&
+    /^qa03\/issue-[1-9]\d*$/.test(branch) && sha.test(head) && sha.test(base) && base === env.GITHUB_SHA,
+  'Kein passender QA03-Draft');
+  const prior = history(number, get);
+  const current = reserved ? prior.pop() : null;
+  guard(prior.length < 2 && !prior.some(t => t.head === head), 'Versuch bereits verbraucht');
+  const previous = prior[0];
+  const proof = evidence(source, pr, io);
+  if (!proof && !reserved) return null;
+  guard(proof, 'Befund entfallen');
+  const files = snapshot(pr, get);
+  const allowed = files.filter(f => editable(f.path)).map(f => f.path);
+  guard(allowed.length && (!proof.notes || proof.notes.every(n => allowed.includes(n.path))),
+    'Korrektur außerhalb der freigegebenen Dateien');
+  const keys = proof.test ? [hash(proof.test)] :
+    proof.notes.map(n => hash([n.path, n.body.replace(/\s+/g, ' ').toLowerCase()]));
+  guard(!previous || !keys.some(k => previous.keys.includes(k)), 'Identischer Fehler');
+  const order = binding(pr, get);
+  const issue = get('issues/' + order.number);
+  guard(hash([repo, order.number, issue.title, issue.body]) === order.digest &&
+    env.QA05_PILOT === (previous?.head ?? head) + '/' + order.approvalId, 'Pilotfreigabe passt nicht');
+  const commit = get('git/commits/' + head);
+  const initial = pr.title + '\n\nRefs #' + order.number + '\nQA02 ' + order.digest;
+  guard(commit.sha === head && commit.parents.length === 1 && commit.parents[0].sha === (previous?.head ?? base) &&
+    (previous ? previous.base === base && previous.digest === order.digest &&
+      previous.approval === order.approvalId && commit.message.startsWith(headline(previous) + '\n\nQA05 run ' + previous.run + '\n') :
+      commit.message.trimEnd() === initial), 'Parallele Änderung oder unbestätigter Vorgänger');
+  const mark = { number, branch, head, base, slot: prior.length + 1, run: env.GITHUB_RUN_ID,
+    approval: order.approvalId, digest: order.digest, ci: proof.ci,
+    cause: proof.test ? proof.test.step + ' ' + proof.test.file : 'Codex ' + proof.notes.map(n => n.id).join(','),
+    keys, proof: hash(proof) };
+  if (reserved) guard(hash(current) === hash(mark), 'Versuch oder Befund inzwischen geändert');
+  guard(get('git/ref/heads/main').object.sha === base && get('git/ref/heads/' + branch).object.sha === head,
+    'Revision inzwischen geändert');
+  return { mark, files, allowed, proof, order: issue.body };
+}
+
+export function claim(env, event, io) {
+  const ctx = inspect(env, event, io);
+  if (!ctx) return null;
+  const m = ctx.mark;
+  const tag = prefix(m.number) + m.slot;
+  const obj = io.get('git/tags', { tag, message: JSON.stringify(m), object: m.head, type: 'commit' });
+  guard(sha.test(obj.sha), 'Tag fehlt');
+  // Create-only. A competing delivery must never fall through to the next slot.
+  const ref = 'refs/tags/' + tag;
+  const result = io.get('git/refs', { ref, sha: obj.sha });
+  guard(result.ref === ref && result.object.sha === obj.sha, 'Reservierung nicht bestätigt');
+  return m;
+}
+
+const mutation = 'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}';
+
+export function publish(env, event, io, output) {
+  const files = validateFiles(output.files);
+  const ctx = inspect(env, event, io, true);
+  const m = ctx.mark;
+  guard(output.head === m.head && files.every(f => ctx.allowed.includes(f.path) && f.content.trim() &&
+    f.content.trim() !== ctx.files.find(x => x.path === f.path).content.trim()), 'Kein Fortschritt oder falscher Pfad');
+  const input = {
+    branch: { repositoryNameWithOwner: repo, branchName: m.branch }, expectedHeadOid: m.head,
+    message: { headline: headline(m), body: 'QA05 run ' + m.run + '\nQuelle ' + m.head + ', CI ' + m.ci +
+      '\nKorrektur in ' + files.map(f => f.path).join(', ') + '\nOffen: CI, QA01 und QA04 für neuen Stand prüfen.' },
+    fileChanges: { additions: files.map(f => ({ path: f.path, contents: Buffer.from(f.content).toString('base64') })) }
+  };
+  const id = io.graph(mutation, { input }).createCommitOnBranch.commit.oid;
+  guard(sha.test(id) && id !== m.head, 'Commit unbestätigt');
+  return id;
+}

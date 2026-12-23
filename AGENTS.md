@@ -20,3 +20,6 @@ Bei automatischer Umsetzung nach docs/qa03.md übernimmt der Workflow die QA02-A
 
 ## QA04
 Für QA02-Aufträge in der PR-Beschreibung je eine eigene Zeile mit `Refs #NUMMER` und `QA02 PRÜFSUMME` eintragen. Platzhalter durch die tatsächlichen Werte ersetzen. Vor einer Codex-Anfrage docs/qa04.md beachten. Nur einen Auslöser nutzen. Vorhandene Anfragen nicht wiederholen. Die aktuelle Commit-ID, die Review-Links und die offenen Befunde über QA01 abgleichen. Eine Anfrage oder ein erfolgreicher Job ist keine fachliche Freigabe.
+
+## QA05
+Vor Korrekturen am QA03-Draft docs/qa05.md lesen. Nur einen Schreiber zulassen. Reservierungen unter qa05/pr-N/ auch nach Abbruch mitzählen. Keine Tags ändern oder löschen. Bei unverändertem Fehler, fehlenden Nachweisen oder verbrauchtem Budget manuell übernehmen. Nach jedem Commit neue PR-CI, QA01 und QA04 prüfen.
