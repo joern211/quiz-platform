@@ -141,14 +141,17 @@ function assertMatchesSequence(state: BoardState, sequence: TurnSequenceState): 
   // the owners ARE actors of this sequence (players in player mode, teams in team mode)
   if (state.geometry.routes.some(route => !sequence.order.includes(route.ownerId))) throw new BoardError('BOARD_SCOPE_STALE');
 }
+/** The step count of the STORED roll: the sum of the dice values (one die = the face). Null before the first roll. */
+const rollSteps = (dice: DiceTurnState): number | null => (dice.values === null ? null : dice.values.reduce((sum, value) => sum + value, 0));
 /**
  * Consistency of the THREE states that are only known together (board, N8 sequence, N9 dice): a last move that cannot belong to this history is a damaged state, whatever each part looks
  * like on its own (N11-01). Rejected as BOARD_STATE_INVALID (code-only), read-only, before any projection or mutation — nothing is repaired, moved or "treated as unused":
  *   - the last move comes from a turn that the bound N8 sequence has not reached (a move from the future);
  *   - the spent-roll marker names THIS dice process, but another turn than the one the process belongs to, or a roll number that the process has not made yet;
+ *   - the marker names EXACTLY the roll stored in the dice state, but the move's step count is not the sum of those stored values (N11-R1);
  *   - the marker is from the turn of the supplied dice process but names ANOTHER process (one process per turn).
  * Limit (documented): a marker that was replaced by a plausible marker of an EARLIER turn cannot be told from a real history by the state alone; that needs the event history.
- * A newer roll of the SAME process after an older spent one, and a later turn with a NEW process, stay valid. A dice state of another scope is judged by the scope checks, not here.
+ * A newer roll of the SAME process after an older spent one (N9 keeps only the newest values, so the older steps are NOT compared with them), and a later turn with a NEW process, stay valid. A dice state of another scope is judged by the scope checks, not here.
  */
 export function assertBoardConsistent(board: BoardState, sequence: TurnSequenceState, dice: DiceTurnState | null): void {
   const last = board.lastMove;
@@ -157,6 +160,7 @@ export function assertBoardConsistent(board: BoardState, sequence: TurnSequenceS
   if (last.turnNumber > sequence.turnNumber) throw bad();
   if (dice === null || !sameScope(boardScopeOf(board), { runIndex: dice.runIndex, sequenceId: dice.binding.sequenceId, rosterRevision: dice.binding.rosterRevision, unit: dice.binding.unit })) return;
   if (last.diceId === dice.diceId && (last.turnNumber !== dice.binding.turnNumber || last.rollCount > dice.rollCount)) throw bad();
+  if (last.diceId === dice.diceId && last.rollCount === dice.rollCount && last.steps !== rollSteps(dice)) throw bad();
   if (last.diceId !== dice.diceId && last.turnNumber === dice.binding.turnNumber) throw bad(); // N9 runs ONE process per turn: a marker of THIS turn that names another process is not a history, it is damage (the current roll would look unspent)
 }
 function assertVersion(state: BoardState, expected: unknown): void {
@@ -333,13 +337,14 @@ export function boardActionArgsFromIntent(intent: BoardMoveIntent): Pick<BoardAc
 }
 const ACTION_KEYS = ['scope', 'boardId', 'diceId', 'expectedTurnNumber', 'expectedSequenceVersion', 'expectedBoardVersion', 'expectedDiceVersion', 'expectedRollCount', 'figureId', 'to', 'sequence', 'dice', 'caller', 'gate', 'eligibility', 'policy'];
 
-/** The roll a move would use, read from the STORED dice state: its steps are the sum of the dice values (one die = the face). Null when there is none. */
+/** The roll a move would use, read from the STORED dice state (`rollSteps`). Null when there is none. */
 function usableRoll(dice: DiceTurnState, sequence: TurnSequenceState, board: BoardState): { steps: number } | null {
   if (!sameScope(boardScopeOf(board), { runIndex: dice.runIndex, sequenceId: dice.binding.sequenceId, rosterRevision: dice.binding.rosterRevision, unit: dice.binding.unit })) return null;
   const holder = currentTurnHolder(sequence);
   if (sequence.phase !== 'ACTIVE' || holder === null || dice.binding.turnNumber !== sequence.turnNumber || dice.binding.playerId !== holder.playerId || dice.binding.teamId !== holder.teamId) return null;
-  if (dice.phase === 'CLOSED' || dice.rollCount < 1 || dice.values === null) return null;
-  return { steps: dice.values.reduce((sum, value) => sum + value, 0) };
+  const steps = rollSteps(dice);
+  if (dice.phase === 'CLOSED' || dice.rollCount < 1 || steps === null) return null;
+  return { steps };
 }
 
 /**

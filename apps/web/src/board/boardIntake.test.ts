@@ -119,3 +119,19 @@ describe('N11 board intake: ordering chains, one level at a time', () => {
     expect(emptyBoardMemo('k').seenBoardVersion).toBe(-1);
   });
 });
+
+describe('N11-R2 board intake: a capture that left another figure on the target is no board', () => {
+  const move = (captured: string[]) => ({ figureId: 'a1', from: 'sa', to: 't3', captured, steps: 3, diceId: 'dice-t1', rollCount: 1, turnNumber: 1 });
+  /** the fixture geometry with capacity 2 on t3 (explicit test data) */
+  const wide = (at: Record<string, string>, captured: string[], state: number) => {
+    const packet = view(T1({ state, bv: 1, roll: { dv: 1, count: 1, steps: 3, spent: true } }), { at, lastMove: move(captured) });
+    if (packet.release !== 'FIGURES') throw new Error('expected FIGURES');
+    return { ...packet, geometry: { ...packet.geometry, fields: packet.geometry.fields.map(f => (f.id === 't3' ? { ...f, capacity: 2 } : f)) } };
+  };
+  it('the damaged packet is refused and moves no knowledge; the regular capture and the same positions reached by stacking are accepted', () => {
+    const { results } = feed([wide({ a1: 't3' }, ['b1', 'b2'], 5), wide({ a1: 't3', a2: 't3' }, ['b1', 'b2'], 6)]);
+    expect(results.map(r => r.outcome)).toEqual(['ACCEPTED', 'WITHDRAWN']);
+    expect(results[1].memo).toEqual({ ...results[0].memo, held: null }); // nothing is shown, the version knowledge of the good packet stays
+    expect(feed([wide({ a1: 't3', a2: 't3' }, [], 5)]).results[0].outcome).toBe('ACCEPTED');
+  });
+});

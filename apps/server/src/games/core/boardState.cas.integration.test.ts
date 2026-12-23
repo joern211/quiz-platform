@@ -79,7 +79,7 @@ afterAll(async () => {
 
 interface StandInState { phase: string; standIn: boolean; turnSequence: unknown; dice: unknown; board: unknown }
 interface Stored { revision: number; phase: string; state: StandInState }
-interface WorldOver { runIndex?: number; sequenceId?: string; rosterRevision?: string; diceId?: string; boardId?: string; face?: number; maxRolls?: number }
+interface WorldOver { runIndex?: number; sequenceId?: string; rosterRevision?: string; diceId?: string; boardId?: string; face?: number; maxRolls?: number; geometry?: BoardGeometry }
 
 /** A started player sequence (a, b, c; turn 1 = a), a dice process of that turn ROLLED with `face`, and a fresh board. Every world has the SAME counters. */
 function buildWorld(over: WorldOver = {}): { seq: TurnSequenceState; dice: DiceTurnState; board: BoardState } {
@@ -91,7 +91,7 @@ function buildWorld(over: WorldOver = {}): { seq: TurnSequenceState; dice: DiceT
     scope: turnSequenceScopeOf(seq), diceId: opened.diceId, sequence: seq, expectedTurnNumber: 1, expectedSequenceVersion: seq.version, expectedVersion: 0, expectedRollCount: 0,
     caller: { role: 'PLAYER', participantId: 'a', teamId: null }, gate: OPEN, eligibility: eligibility(1, runIndex), source: () => over.face ?? 3,
   }).state;
-  const board = prepareBoard({ scope: turnSequenceScopeOf(seq), boardId: over.boardId ?? 'board-n11', geometry: GEOMETRY, figures: FIGURES, sequence: seq });
+  const board = prepareBoard({ scope: turnSequenceScopeOf(seq), boardId: over.boardId ?? 'board-n11', geometry: over.geometry ?? GEOMETRY, figures: FIGURES, sequence: seq });
   return { seq, dice, board };
 }
 const OPEN = { admitted: true, phaseOpen: true, paused: false };
@@ -476,6 +476,37 @@ describe('N11 integration: figure moves on the real CAS / receipt / state-event 
     for (const release of ['FIGURES', 'NONE'] as const) {
       expect(() => projectBoard(caller('a'), boardOf(after.stored), { scope: turnSequenceScopeOf(seqOf(after.stored)), sequence: seqOf(after.stored), dice: diceOf(after.stored), policy: ALLOW, release, stateVersion: after.stored.revision })).toThrow('BOARD_STATE_INVALID');
     }
+  });
+
+  // ── N11-R1 / N11-R2 (follow-up review PR #41) ────────────────────────────────────────────────────────────────────────────────────────────────────────
+  it.each([
+    ['N11-R1 the stored value of the consumed roll contradicts the move', (s: StandInState) => ({ ...s, dice: { ...(s.dice as DiceTurnState), values: [1] } })],
+    ['N11-R2 another figure is left on the target of a full capture', (s: StandInState) => ({ ...s, board: { ...(s.board as BoardState), figures: (s.board as BoardState).figures.map(f => (f.id === 'a2' ? { ...f, at: 't3' } : f)) } })],
+  ])('SQLite: %s — the undamaged stand reloads, the damaged one is refused after reloading by move and projection; nothing is written', async (_name, corrupt) => {
+    const geometry = { ...GEOMETRY, fields: GEOMETRY.fields.map(f => (f.id === 't3' ? { ...f, capacity: 2 } : f)) };
+    const { roomId } = await fixture({ geometry }, { b1: 't3', b2: 't3' });
+    const initial = await load(roomId);
+    expect((await handle(initial, roomId, 'a', intentOf(initial, 'a1', 't3'))).captured).toEqual(['b1', 'b2']);
+    const committed = await load(roomId);
+    const project = (s: Stored, release: 'FIGURES' | 'NONE') => projectBoard(caller('a'), s.state.board, { scope: turnSequenceScopeOf(seqOf(s)), sequence: s.state.turnSequence, dice: s.state.dice, policy: ALLOW, release, stateVersion: s.revision });
+    const intent = intentOf(committed, 'a2', 't3');
+    const send = async (commandId: string) => {
+      try { await sendReceipted(roomId, commandId, intent, async () => handle(await load(roomId), roomId, 'a', intent)); } catch (error) { return gameErrorCode(error); }
+      return 'NO_ERROR';
+    };
+    // positive control on the same row: the regular capture reloads and projects; repeating the spent roll keeps its own refusal
+    expect(project(committed, 'FIGURES')).toMatchObject({ lastMove: { steps: 3, captured: ['b1', 'b2'] }, roll: { steps: 3, spent: true } });
+    expect(await send(`cmd-${randomUUID()}`)).toBe('BOARD_ROLL_SPENT');
+    await db.roomGameState.update({ where: { roomId }, data: { stateJson: JSON.stringify(corrupt(committed.state)) } });
+    const before = await snapshot(roomId);
+    const commandId = `cmd-${randomUUID()}`;
+    expect(await send(commandId)).toBe('BOARD_STATE_INVALID');
+    const after = await snapshot(roomId);
+    expect(after.stored).toEqual(before.stored); // revision, board, dice and sequence bit for bit
+    expect(after.events).toBe(before.events);
+    expect(after.receipts.filter(r => r.status === 'COMPLETED')).toEqual(before.receipts.filter(r => r.status === 'COMPLETED'));
+    expect((await db.commandReceipt.findUnique({ where: { roomId_commandId: { roomId, commandId } } }))?.status).not.toBe('COMPLETED');
+    for (const release of ['FIGURES', 'NONE'] as const) expect(() => project(after.stored, release)).toThrow('BOARD_STATE_INVALID');
   });
 
   it('SQLite positive control: an UNDAMAGED history proceeds — a newer roll of the same process after an older spent one is usable, and the confirmed command stays a receipt replay', async () => {

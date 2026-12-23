@@ -463,31 +463,46 @@ const lastLog = s => s.log[s.log.length - 1];
     expect(next.ok === true, 'S13: the game continues from the stored state after the restart', next);
   });
 
-  // ── S16: a DAMAGED snapshot (N11-01): a last move that contradicts N8 / N9 is refused before anything is shown or moved ─────────────────────────────────
+  // ── S16: a DAMAGED snapshot (N11-01, N11-R1, N11-R2): a last move that contradicts N8 / N9 is refused before anything is shown or moved ─────────────────────────────────
   await scenario('S16 damaged snapshot', async () => {
     await host({ type: 'reset', face: 1 });
     await delivered(P1, 'S16 P1');
     await pick(P1, 'a1', 't1');
     await waitUntil(async () => (await state()).board.version === 1, 8000, 'S16: the regular move is stored');
     await delivered(P1, 'S16 P1 after the move');
-    const kinds = [['a roll the stored process has not made yet', { rollCount: 2 }], ['a move from a turn the sequence has not reached', { turnNumber: 2 }], ['steps that contradict the route', { steps: 3 }], ['another process in this turn', { diceId: 'dice-other' }]];
-    for (const [name, patch] of kinds) {
-      await host({ type: 'reset', face: 1 });
+    const full = { capacity: { t3: 2 }, lastMove: { captured: ['b1', 'b2'] } }; // the stored move sa → t3 rewritten as a capture of both b-figures on a field of capacity 2 (regular by itself, see the control below)
+    const kinds = [
+      ['a roll the stored process has not made yet', { lastMove: { rollCount: 2 } }], ['a move from a turn the sequence has not reached', { lastMove: { turnNumber: 2 } }], ['steps that contradict the route', { lastMove: { steps: 3 } }],
+      ['another process in this turn', { lastMove: { diceId: 'dice-other' } }], ['N11-R1 the stored value of the consumed roll contradicts the move', { values: [2] }],
+      ['N11-R2 a figure left on the target of a full capture', { ...full, at: { a2: 't3' } }, { face: 3, to: 't3', next: 't4' }],
+    ];
+    for (const [name, patch, { face, to, next } = { face: 1, to: 't1', next: 't2' }] of kinds) {
+      await host({ type: 'reset', face });
       await delivered(P1, `S16 ${name} fresh`);
-      await pick(P1, 'a1', 't1');
+      await pick(P1, 'a1', to);
       await waitUntil(async () => (await state()).board.version === 1, 8000, `S16 ${name}: regular move stored`);
       await delivered(P1, `S16 ${name} after the move`);
-      await host({ type: 'damage', lastMove: patch });
+      const damage = await host({ type: 'damage', ...patch });
+      expect(damage.ok === true, `S16 ${name}: the damaged snapshot was written`, damage);
       const s0 = await state();
-      const refused = await sendIntent('P1', FRESH(), { ...origin(s0), figureId: 'a1', to: 't2' });
+      const refused = await sendIntent('P1', FRESH(), { ...origin(s0), figureId: 'a1', to: next });
       expect(refused.ok === false && refused.code === 'BOARD_STATE_INVALID', `S16 ${name}: the move is refused as a damaged state`, refused);
       const s1 = await state();
-      expect(s1.revision === s0.revision && s1.events === s0.events && s1.positions.a1 === 't1', `S16 ${name}: position, revision and events are unchanged`, { before: s0.positions, after: s1.positions });
+      expect(s1.revision === s0.revision && s1.events === s0.events && s1.positions.a1 === to && JSON.stringify([s1.board, s1.dice]) === JSON.stringify([s0.board, s0.dice]), `S16 ${name}: board, dice, revision and events are unchanged`, { before: s0.positions, after: s1.positions });
       const projection = await projectionOf('VIEWER');
       expect(projection.error === 'BOARD_STATE_INVALID' && projection.figures === undefined, `S16 ${name}: the projection endpoint refuses (code only, no board data)`, projection);
       await waitUntil(async () => (await P1.getByRole('region').innerText()).includes('nicht verfügbar'), 8000, `S16 ${name}: the view shows nothing instead of a board`);
       expect((await P1.getByRole('group').count()) === 0 && (await figureBtn(P1, 'a2').count()) === 0, `S16 ${name}: no control is offered`);
     }
+    // positive control for N11-R2: the SAME rewritten capture without the extra figure is a regular stand (so the refusal above is about that figure only)
+    await host({ type: 'reset', face: 3 });
+    await delivered(P1, 'S16 control fresh');
+    await pick(P1, 'a1', 't3');
+    await waitUntil(async () => (await state()).board.version === 1, 8000, 'S16 control: regular move stored');
+    await host({ type: 'damage', ...full });
+    const control = await projectionOf('VIEWER');
+    expect(control.error === undefined && control.lastMove.captured.length === 2 && control.roll.steps === 3 && control.roll.spent === true, 'S16 control: the capture of a full field without a left-over figure is projected', control);
+    await delivered(P1, 'S16 control');
     await host({ type: 'reset', face: 3 });
     await delivered(P1, 'S16 restored');
     expect((await P1.getByRole('group').count()) === 1, 'S16: after a regular new world the controls are back (positive control)');

@@ -9,7 +9,7 @@ import { DICE_CONFIG_SINGLE_D6, type DiceConfig } from '@quiz/shared/dice';
 import {
   applyDecidedBoardMove, assertBoardConsistent, boardActionArgsFromIntent, legalBoardMoves, moveFigure, parseBoardState, prepareBoard, projectBoard, readBoardMoveIntent, type BoardPolicy, type BoardState,
 } from './boardState.js';
-import { closeDiceTurn, diceTurnScopeOf, openDiceTurn, rollDice, type DiceTurnState } from './diceTurn.js';
+import { closeDiceTurn, diceTurnScopeOf, openDiceTurn, parseDiceTurnState, rollDice, type DiceTurnState } from './diceTurn.js';
 import {
   advanceTurnSequence, currentTurnHolder, parseTurnSequenceState, prepareTurnSequence, refreshEligibilityBasis, startTurnSequence, turnSequenceScopeOf, type TurnEligibility, type TurnSequenceState,
 } from './turnSequence.js';
@@ -648,5 +648,120 @@ describe('N11-01 recovery: the last move must be explainable by the state, and b
       expect(parseBoardProjection({ ...good, lastMove: { ...good.lastMove, steps: 1 } }).ok).toBe(false);
       expect(parseBoardProjection({ ...good, lastMove: { ...good.lastMove, captured: ['b1', 'b2'] } }).ok).toBe(false);
     });
+  });
+});
+
+// ── N11-R1 / N11-R2 (follow-up review PR #41): the reviewer's two probes live in n11-followup-review.test.ts; here are the neighbours and the positive controls ─────────────
+describe('N11-R1: a last move that names exactly the stored roll must have used exactly its steps', () => {
+  const plain = () => { const w = world(3); return { w, moved: move(w, intentFor(w, 'a1', 't3')).state }; };
+  const project = (w: World, board: BoardState, dice: DiceTurnState, audience: Draft = { role: 'VIEWER' }, release: 'FIGURES' | 'NONE' = 'FIGURES') =>
+    projectBoard(audience, board, { scope: sc(w.seq), sequence: w.seq, dice, policy: ALLOW, release, stateVersion: 10 });
+
+  it('every other value of the consumed roll is refused by the projection (every audience and release) and by the move; the input stays untouched', () => {
+    const { w, moved } = plain();
+    const audiences = [{ role: 'VIEWER' }, { role: 'DISPLAY' }, { role: 'HOST' }, { role: 'PLAYER', participantId: 'a', teamId: null }, { role: 'PLAYER', participantId: 'b', teamId: null }];
+    for (const face of [1, 2, 4, 5, 6]) {
+      const damaged = deepFreeze<World>({ ...w, board: moved, dice: parseDiceTurnState({ ...clone(w.dice), values: [face] }) }); // each part is valid on its own
+      const before = JSON.stringify(damaged);
+      expect(issuesOf(() => assertBoardConsistent(damaged.board, damaged.seq, damaged.dice)), String(face)).toEqual(['LASTMOVE_CONFLICT']);
+      for (const audience of audiences) for (const release of ['FIGURES', 'NONE'] as const) expect(codeOf(() => project(damaged, damaged.board, damaged.dice, audience, release)), `${face}/${audience.role}/${release}`).toBe('BOARD_STATE_INVALID');
+      expect(codeOf(() => move(damaged, intentFor(damaged, 'a2', 't1'))), String(face)).toBe('BOARD_STATE_INVALID');
+      expect(JSON.stringify(damaged)).toBe(before);
+    }
+  });
+  it('positive control: with the unchanged values the same board projects (spent, same steps) and a repetition of the spent roll keeps its own refusal', () => {
+    const { w, moved } = plain();
+    expect(project(w, moved, w.dice)).toMatchObject({ lastMove: { steps: 3 }, roll: { steps: 3, spent: true } });
+    const spent: World = { ...w, board: moved };
+    expect(codeOf(() => move(spent, intentFor(spent, 'a2', 't3')))).toBe('BOARD_ROLL_SPENT');
+  });
+  it('the SUM of all dice counts: two dice 1 + 2 fit a move of 3 steps, 2 + 2 do not', () => {
+    const seq = playerSequence();
+    const faces = [1, 2];
+    const opened = openDiceTurn({ scope: sc(seq), diceId: 'dice-1', config: { diceCount: 2, sides: 6, maxRolls: 1, holdAllowed: false }, sequence: seq, expectedTurnNumber: 1 });
+    const dice = rollDice(opened, { scope: sc(seq), diceId: 'dice-1', sequence: seq, expectedTurnNumber: 1, expectedSequenceVersion: seq.version, expectedVersion: 0, expectedRollCount: 0, caller: callerOf(seq), gate: OPEN_GATE, eligibility: everyone(seq), source: () => faces.shift()! }).state;
+    const w: World = { seq, dice, board: world(3).board };
+    const moved = move(w, intentFor(w, 'a1', 't3')).state;
+    expect(codeOf(() => assertBoardConsistent(moved, seq, dice))).toBe('NO_ERROR');
+    expect(codeOf(() => assertBoardConsistent(moved, seq, { ...dice, values: [2, 2] }))).toBe('BOARD_STATE_INVALID');
+  });
+  it('a NEWER roll of the same process is never compared with the older steps (every face), and the move with it is accepted', () => {
+    const seq = playerSequence();
+    const opened = openDiceTurn({ scope: sc(seq), diceId: 'dice-1', config: { diceCount: 1, sides: 6, maxRolls: 2, holdAllowed: false }, sequence: seq, expectedTurnNumber: 1 });
+    const first = rollWith(opened, seq, 1);
+    const w1: World = { seq, dice: first, board: world(1).board };
+    const afterFirst = move(w1, intentFor(w1, 'a1', 't1')).state;
+    for (const face of [1, 2, 3, 4, 5, 6]) {
+      const second = rollWith(first, seq, face);
+      expect(project(w1, afterFirst, second), String(face)).toMatchObject({ lastMove: { steps: 1, rollCount: 1 }, roll: { rollCount: 2, steps: face, spent: false } });
+    }
+    const w2: World = { seq, dice: rollWith(first, seq, 4), board: afterFirst };
+    expect(move(w2, intentFor(w2, 'a1', 'ha')).state.lastMove).toMatchObject({ rollCount: 2, steps: 4 });
+  });
+  it('the closed process of the finished turn is still the roll the move names: true values pass, changed values are refused; a later turn with a NEW process passes', () => {
+    const { w, moved } = plain();
+    const seq = advanceTurnSequence(w.seq, { scope: sc(w.seq), expectedVersion: w.seq.version, expectedTurnNumber: 1, outcome: 'COMPLETE', eligibility: everyone(w.seq) }).state;
+    const closed = closeDiceTurn(w.dice, { scope: diceTurnScopeOf(w.dice), diceId: 'dice-1', expectedTurnNumber: 1, expectedVersion: w.dice.version }).state;
+    expect(codeOf(() => assertBoardConsistent(moved, seq, closed))).toBe('NO_ERROR');
+    expect(codeOf(() => assertBoardConsistent(moved, seq, { ...closed, values: [1] }))).toBe('BOARD_STATE_INVALID');
+    for (const face of [1, 2, 3, 4, 5, 6]) expect(codeOf(() => assertBoardConsistent(moved, seq, rollWith(openDice(seq, 'dice-2'), seq, face))), String(face)).toBe('NO_ERROR');
+  });
+});
+
+describe('N11-R2: right after a capture the mover stands alone on the target', () => {
+  const CAPACITY_2: BoardGeometry = { ...GEOMETRY, fields: GEOMETRY.fields.map(f => (f.id === 't3' ? { ...f, capacity: 2 } : f)) };
+  const clientAccepts = (state: BoardState, w: World): boolean => {
+    const view = projectBoard({ role: 'VIEWER' }, state, { scope: sc(w.seq), sequence: w.seq, dice: w.dice, policy: ALLOW, release: 'FIGURES', stateVersion: 8 });
+    return parseBoardProjection(JSON.parse(JSON.stringify(view))).ok;
+  };
+  const doubleCapture = () => { const w = world(3, { b1: 't3', b2: 't3' }, CAPACITY_2); return { w, moved: move(w, intentFor(w, 'a1', 't3')).state }; };
+
+  it('a figure left on the target (own or foreign) is refused by loading, move, projection AND the client schema — with the same issue, nothing is moved', () => {
+    const { w, moved } = doubleCapture();
+    const own = clone(moved) as Draft;
+    own.figures.find((f: Draft) => f.id === 'a2').at = 't3';
+    const foreign = clone(moved) as Draft; // a third b-figure (its start holds all three) that the capture should have reset as well
+    foreign.geometry.fields.find((f: Draft) => f.id === 'sb').capacity = 3;
+    foreign.figures.push({ id: 'b3', ownerId: 'b', at: 't3' });
+    const good = JSON.parse(JSON.stringify(projectBoard({ role: 'VIEWER' }, moved, { scope: sc(w.seq), sequence: w.seq, dice: w.dice, policy: ALLOW, release: 'FIGURES', stateVersion: 8 })));
+    for (const [name, raw] of [['own', own], ['foreign', foreign]] as const) {
+      const damaged = deepFreeze(raw) as BoardState;
+      const before = JSON.stringify(damaged);
+      expect(issuesOf(() => parseBoardState(damaged)), name).toEqual(['LASTMOVE_CONFLICT']); // the capacity itself is kept: only the new rule refuses it
+      expect(codeOf(() => move({ ...w, board: damaged }, intentFor({ ...w, board: damaged }, 'a1', 't4'))), name).toBe('BOARD_STATE_INVALID');
+      expect(codeOf(() => clientAccepts(damaged, w)), name).toBe('BOARD_STATE_INVALID');
+      expect(parseBoardProjection({ ...good, geometry: damaged.geometry, figures: damaged.figures }).ok, name).toBe(false);
+      expect(JSON.stringify(damaged)).toBe(before);
+    }
+    const control = clone(foreign) as Draft; // positive control: the same third figure on its START is a regular stand
+    control.figures.find((f: Draft) => f.id === 'b3').at = 'sb';
+    expect(codeOf(() => parseBoardState(control))).toBe('NO_ERROR');
+    expect(parseBoardProjection({ ...good, geometry: control.geometry, figures: control.figures }).ok).toBe(true);
+  });
+  it('positive controls: regular captures with capacity 1 and 2 load, project and validate at the client', () => {
+    const single = world(3, { b1: 't3' });
+    const { w, moved } = doubleCapture();
+    for (const [state, of, captured] of [[move(single, intentFor(single, 'a1', 't3')).state, single, ['b1']], [moved, w, ['b1', 'b2']]] as const) {
+      expect(state.lastMove!.captured).toEqual(captured);
+      expect(parseBoardState(JSON.parse(JSON.stringify(state)))).toEqual(state);
+      expect(clientAccepts(state, of)).toBe(true);
+    }
+  });
+  it('positive controls: STACKING by a move without a capture stays valid — beside an own figure, beside a foreign one, and later on the field of an earlier capture', () => {
+    for (const at of [{ a2: 't3' }, { b1: 't3' }] as Array<Record<string, string>>) {
+      const w = world(3, at, CAPACITY_2);
+      const state = move(w, intentFor(w, 'a1', 't3')).state;
+      expect(state.lastMove!.captured).toEqual([]);
+      expect(state.figures.filter(f => f.at === 't3')).toHaveLength(2);
+      expect(parseBoardState(JSON.parse(JSON.stringify(state)))).toEqual(state);
+      expect(clientAccepts(state, w)).toBe(true);
+    }
+    const { w, moved } = doubleCapture();
+    let seq = w.seq;
+    for (let i = 0; i < 3; i++) seq = advanceTurnSequence(seq, { scope: sc(seq), expectedVersion: seq.version, expectedTurnNumber: seq.turnNumber, outcome: 'COMPLETE', eligibility: everyone(seq) }).state; // a again
+    const later: World = { seq, dice: rollWith(openDice(seq, 'dice-4'), seq, 3), board: moved };
+    const stacked = move(later, intentFor(later, 'a2', 't3')).state;
+    expect(positions(stacked)).toEqual({ a1: 't3', a2: 't3', b1: 'sb', b2: 'sb' }); // the very positions refused above, reached by a regular later move
+    expect(clientAccepts(stacked, later)).toBe(true);
   });
 });

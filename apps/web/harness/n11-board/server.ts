@@ -183,11 +183,16 @@ async function host(body: Record<string, unknown>): Promise<Record<string, unkno
       await persist(loaded, { ...loaded.state, turnSequence: next }, 'TURN_BASIS');
       return { ok: true, ...(await view()) };
     }
-    case 'damage': { // a DAMAGED SNAPSHOT, written straight into the row (harness only; no domain call, no revision step): only the board's last move is changed
+    case 'damage': { // a DAMAGED SNAPSHOT, written straight into the row (harness only; no domain call, no revision step): only the named parts are changed (last move, single positions, single capacities, dice values)
       const board = parseBoardState(loaded.state.board);
-      const patch = body.lastMove as Record<string, unknown>;
-      const damaged = { ...board, lastMove: { ...(board.lastMove as object), ...patch } };
-      await db.roomGameState.update({ where: { roomId }, data: { stateJson: JSON.stringify({ ...loaded.state, board: damaged }) } });
+      const patch = (body.lastMove ?? {}) as Record<string, unknown>;
+      const at = (body.at ?? {}) as Record<string, string>, capacity = (body.capacity ?? {}) as Record<string, number>;
+      const damaged = {
+        ...board, lastMove: { ...(board.lastMove as object), ...patch }, figures: board.figures.map(f => ({ ...f, at: at[f.id] ?? f.at })),
+        geometry: { ...board.geometry, fields: board.geometry.fields.map(f => ({ ...f, capacity: capacity[f.id] ?? f.capacity })) },
+      };
+      const damagedDice = body.values === undefined ? loaded.state.dice : { ...dice, values: body.values };
+      await db.roomGameState.update({ where: { roomId }, data: { stateJson: JSON.stringify({ ...loaded.state, dice: damagedDice, board: damaged }) } });
       return { ok: true };
     }
     case 'policy': policy = { capture: body.capture === 'FORBIDDEN' ? 'FORBIDDEN' : 'ALLOWED' }; await persist(loaded, { ...loaded.state }, 'POLICY_CHANGED'); return { ok: true, ...(await view()) };

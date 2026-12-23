@@ -170,7 +170,8 @@ export type BoardLastMove = z.infer<typeof BoardLastMoveSchema>;
  * Everything about the LAST move that the board alone can decide (code-only issues, [] = consistent; precondition: the geometry is valid). The last move is the newest change, so:
  * its figure stands on the target; `to` lies strictly FORWARD of `from` on the mover's route and `steps` equals exactly that route distance; a capture happens only on a FULL field (captured figures = the field's capacity), every captured figure belongs to ANOTHER owner, could have
  * stood on that field (it lies on the victim's own route — which is also why a start or home field, exclusive to ONE owner by the geometry rules, can never be a capture field; no separate
- * check for it can be told apart from this one) and now stands on its owner's start. Shared by the server (loading) and the client (projection).
+ * check for it can be told apart from this one) and now stands on its owner's start. A capture resets ALL figures of the full field, so right after it the mover stands there ALONE, whatever
+ * the capacity (N11-R2); stacking by a move WITHOUT a capture stays valid. Shared by the server (loading) and the client (projection).
  */
 export function boardLastMoveIssues(geometry: BoardGeometry, figures: readonly BoardFigure[], lastMove: BoardLastMove): BoardIssueCode[] {
   const conflict: BoardIssueCode[] = ['LASTMOVE_CONFLICT'];
@@ -183,6 +184,7 @@ export function boardLastMoveIssues(geometry: BoardGeometry, figures: readonly B
   if (new Set(lastMove.captured).size !== lastMove.captured.length) return conflict;
   if (lastMove.captured.length === 0) return [];
   if (geometry.fields.find(field => field.id === lastMove.to)?.capacity !== lastMove.captured.length) return conflict;
+  if (figures.some(figure => figure.id !== mover.id && figure.at === lastMove.to)) return conflict; // a figure left behind would mean the field held more than its capacity before the capture
   for (const id of lastMove.captured) {
     const victim = figures.find(figure => figure.id === id);
     const victimRoute = victim === undefined ? undefined : routeOf(victim.ownerId);
