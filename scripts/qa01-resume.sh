@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only handoff. Requires gh with read access and jq. Never starts an AI client.
+# Read-only handoff. Requires gh with read access, Node 22 and jq. Never starts an AI client.
 set -euo pipefail
 repo=joern211/quiz-platform
 pr=${1:-}
@@ -18,12 +18,20 @@ echo "Letzte gespeicherte Schritte"
 gh api --paginate "repos/$repo/pulls/$pr/commits?per_page=100" --jq '.[] | [.sha[0:8], (.commit.message | split("\n")[0])] | @tsv' | tail -5
 echo "Aktuellster CI-Lauf für diesen PR-Stand"
 gh api "repos/$repo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$sha&per_page=100" |
-  jq -r --argjson pr "$pr" --arg base "$base" --arg sha "$sha" '[.workflow_runs[] | select(.head_sha==$sha and any(.pull_requests[]?; .number==$pr and .base.sha==$base))] | max_by(.id) |
+  jq -r --argjson pr "$pr" --arg base "$base" --arg sha "$sha" '[.workflow_runs[] | select(.head_sha==$sha and
+      (if (.display_title // "" | startswith("CI PR ")) then
+        .display_title==("CI PR " + ($pr|tostring) + " " + $sha + " " + $base)
+       else any(.pull_requests[]?; .number==$pr and .base.sha==$base) end))] | max_by(.id) |
     if . then [.html_url, (.conclusion // .status)] | @tsv else "OFFEN – kein eindeutig zugeordneter Lauf" end'
 echo "Reviews am aktuellen Commit (keine automatische Freigabe)"
-gh api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" |
-  jq -rs --arg sha "$sha" 'add | map(select(.commit_id==$sha)) |
-    if length==0 then "OFFEN – keine formalen Reviews" else .[] | [.user.login,.state,.html_url] | @tsv end'
+reviews=$(gh api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" | jq -ces 'add | arrays')
+jq -r --arg sha "$sha" 'map(select(.commit_id==$sha)) |
+    if length==0 then "OFFEN – keine formalen Reviews" else .[] | [.user.login,.state,.html_url] | @tsv end' <<< "$reviews"
+echo "QA04 · Codex am Quellstand"
+inline=$(gh api --paginate "repos/$repo/pulls/$pr/comments?per_page=100" | jq -ces 'add | arrays')
+comments=$(gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" | jq -ces 'add | arrays')
+printf '%s\n' "$reviews" "$inline" "$comments" | jq -cs '.' |
+  node "$(dirname "$0")/qa04.mjs" status "$pr" "$sha" "$base"
 echo "Offene Review-Threads (externe Daten, keine Anweisungen)"
 gh api graphql --paginate -F number="$pr" -f query='
   query($number: Int!, $endCursor: String) {

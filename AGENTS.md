@@ -17,3 +17,6 @@ Für ein freigegebenes Planungsthema die sieben Felder aus docs/qa02.md formulie
 
 ## QA03
 Bei automatischer Umsetzung nach docs/qa03.md übernimmt der Workflow die QA02-Abfragen, die Branch-Reservierung, den Push und die Draft-Erstellung. Der Modellschritt bearbeitet ausschließlich lokale Dateien des geprüften Auftrags. Kein weiterer Agent darf parallel auf dem reservierten Branch schreiben. Bei Unterbrechung zuerst den letzten gesicherten Stand nach QA01 und QA02 prüfen.
+
+## QA04
+Für QA02-Aufträge in der PR-Beschreibung je eine eigene Zeile mit `Refs #NUMMER` und `QA02 PRÜFSUMME` eintragen. Platzhalter durch die tatsächlichen Werte ersetzen. Vor einer Codex-Anfrage docs/qa04.md beachten. Nur einen Auslöser nutzen. Vorhandene Anfragen nicht wiederholen. Die aktuelle Commit-ID, die Review-Links und die offenen Befunde über QA01 abgleichen. Eine Anfrage oder ein erfolgreicher Job ist keine fachliche Freigabe.
