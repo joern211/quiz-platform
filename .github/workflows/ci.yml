@@ -1,26 +1,38 @@
 name: CI
 
 on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 2 * * 1'
   push:
     branches: [main, gate-1-build-db]
   pull_request:
     branches: [main, 'feature/**']
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   ci:
     name: CI
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+
+      - name: Audit self-test
+        run: node --test scripts/qa01.test.mjs
 
       - name: Enable Corepack
         run: corepack enable
@@ -63,10 +75,13 @@ jobs:
   e2e:
     name: E2E
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: ci
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -103,7 +118,7 @@ jobs:
           DATABASE_URL=file:/tmp/test-e2e.db pnpm prisma migrate deploy
           DATABASE_URL=file:/tmp/test-e2e.db SESSION_SECRET=test-secret-32chars-long-for-e2e pnpm db:seed
 
-      - name: Run E2E tests (Geo G4-* and Jeopardy J1-J10)
+      - name: Run Chromium E2E suite
         env:
           E2E_BASE_URL: http://localhost:5173
           DATABASE_URL: file:/tmp/test-e2e.db
@@ -115,17 +130,42 @@ jobs:
             --project=chromium
 
       - name: Upload Playwright report
-        if: failure()
+        if: failure() || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-playwright-report
+          name: e2e-playwright-report-${{ github.run_attempt }}
           path: playwright-report/
-          retention-days: 2
+          retention-days: 7
 
       - name: Upload test-results
-        if: failure()
+        if: failure() || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-test-results
+          name: e2e-test-results-${{ github.run_attempt }}
           path: test-results/
-          retention-days: 2
+          retention-days: 7
+
+
+  audit:
+    name: QA01
+    needs: [ci, e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record actual outcomes
+        env:
+          QA_CI: ${{ needs.ci.result }}
+          QA_E2E: ${{ needs.e2e.result }}
+          QA_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/qa01.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa01-${{ github.run_attempt }}
+          path: qa01.json
+          if-no-files-found: error
+          retention-days: 30
