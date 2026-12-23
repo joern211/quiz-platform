@@ -11,3 +11,6 @@
 - Prüfe insbesondere Berechtigungen, geheime Daten in Projektionen, Wiederbeitritt, doppelte Aktionen, parallele Räume, Persistenz, Wiederanlauf und die Trennung von Test- und Produktdaten.
 - Prüfe bei Workflow-Änderungen Rechte, Kosten, Abbruch, ausbleibende Ergebnisse und veraltete Commit-Bezüge. Ein grüner Testlauf ersetzt keine fachliche Prüfung.
 - Nenne pro Befund betroffene Stelle, Auswirkung, Reproduktion und fehlenden Regressionstest. Kennzeichne ungetestete Bereiche ehrlich. Berichte auf Deutsch.
+
+## QA02
+Für ein freigegebenes Planungsthema die sieben Felder aus docs/qa02.md formulieren. Bei QA02-Issues vor der Umsetzung, Wiederaufnahme und vor jedem Push am vertrauenswürdigen main-Stand den aktuellen Status mit `node scripts/qa02.mjs check NUMMER` prüfen. Nur bei erfolgreicher Abfrage, passender Nummer und Paketkennung sowie FREIGEGEBEN fortfahren. Bei Änderung der Prüfsumme den Umfang neu abgleichen. Bei fehlendem Nachweis pausieren. Keine Freigabe für Jörn abgeben. Normale PRs ohne QA02-Issue behalten den bisherigen Ablauf.

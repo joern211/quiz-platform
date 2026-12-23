@@ -34,6 +34,7 @@ jobs:
       - name: Audit self-test
         run: |
           node --test scripts/qa01.test.mjs
+          node --test scripts/qa02.test.mjs
           bash scripts/qa01-resume.test.sh
 
       - name: Enable Corepack
