@@ -100,3 +100,34 @@ Die zwei Prüfdateien (`n11-independent-review.test.ts` 4 Tests, `n11-independen
 **Beim Umbau gefunden (eigene Fehler):** (a) mein erster „ha“-Fall wurde bereits von der Schrittzahl abgewiesen und prüfte die Schlagregel gar nicht (Schrittzahl korrigiert, danach hängt die Abweisung allein an der Schlagregel); (b) die Klausel „Marker dieses Zuges nennt anderen Vorgang“ fehlte zunächst, weil ein älteres Test-Fixture (`dice-2` im selben Zug 1) sie verletzte — das Fixture war selbst gegen N9 („ein Vorgang je Zug“) und wurde auf einen späteren Zug umgestellt, die Prüfung blieb; (c) SQLite-Test: eine lokal beschädigte Platte lässt sich nicht über den Brettparser lesen, den ich für Intent und Positionsprüfung benutzt hatte — der Intent kommt jetzt aus dem Stand vor der Beschädigung, Positionen aus den Rohdaten.
 
 **Grenze (ehrlich):** Ein Marker, der durch einen **plausiblen** Marker eines früheren Zuges ersetzt wurde (richtige Form, früherer Zug, früherer Vorgang), ist aus dem Zustand allein nicht von einer echten Historie zu unterscheiden; das erfordert die Ereignishistorie (State-Events) und liegt beim Runtime-Adapter. Die Prüfung erkennt jeden Marker, der **im Widerspruch** zu Brett, N8 oder N9 steht.
+
+## G. Restfehler N11-R1 und N11-R2 (Nachprüfung vom 06.11.2026 zu Head `334ca74`, umgesetzt am 23.12.2026)
+
+PR-Head beim Einstieg unverändert `334ca74`, Basis `93305a8`. Die Gegenproben (`n11-followup-review.test.ts`, 2 Tests) wurden zuerst am unveränderten Produktcode ausgeführt. Testkörper und Erwartungen sind unverändert; entfernt wurden nur ungenutzte Importe/Helfer (Lint). Die fünf früheren Prüfer-Gegenproben sind unangetastet und grün.
+
+| Befund | Vor der Korrektur (`334ca74`) | Korrektur | Danach |
+|---|---|---|---|
+| **N11-R1 [P3]** Schrittzahl der letzten Bewegung ≠ Summe des exakt referenzierten, gespeicherten Wurfs | rot: `expected [Function] to throw an error` — die Projektion gelang mit `lastMove.steps = 3` und `roll.steps = 1` | `assertBoardConsistent`: nennt `lastMove` denselben Vorgang **und** dieselbe Wurfnummer wie der N9-Zustand, muss `steps` der Summe der Würfelwerte gleichen. Dieselbe Summenfunktion (`rollSteps`) nutzt auch der Zug | grün: `BOARD_STATE_INVALID` |
+| **N11-R2 [P3]** nach behauptetem vollständigem Schlag steht eine weitere Figur auf dem Ziel | rot: `expected [Function] to throw an error` — `parseBoardState` akzeptierte den Snapshot | `boardLastMoveIssues` (Shared; Server-Laden **und** Client-Schema): bei nichtleerem `captured` steht nur die bewegte Figur auf dem Ziel | grün: `BOARD_STATE_INVALID`; Client `BOARD_PROJECTION_INVALID` |
+
+**Was bewusst nicht verglichen wird:** ein **neuerer** Wurf desselben Vorgangs (N9 hält nur die neuesten Werte, die alten Schritte sind nicht mehr belegbar) und ein späterer Zug mit neuem Vorgang. Keine Änderung an N8/N9, an Spielregeln oder an UI-Komponenten; keine Sonderprüfung außerhalb der zwei vorhandenen zentralen Funktionen.
+
+**Gegenproben zusätzlich zu den zwei Prüfer-Tests:** R1 für alle anderen Augenzahlen × 5 Zielgruppen × 2 Freigaben und im Zug, Eingabe eingefroren und unverändert; Summe zweier Würfel; geschlossener Vorgang nach Zugende. R2 mit eigener und fremder übrig gebliebener Figur über Laden, Zug, Projektion und Client-Schema. SQLite (je Befund): nach dem Wiederladen Zug und Projektion abgewiesen; Brett, Würfel, Folge, Revision, Events und erfolgreiche Receipts unverändert. Intake: beschädigtes Paket → `WITHDRAWN`, Versionswissen bleibt. Browser S16: beide Beschädigungen ergänzt (jetzt 6).
+
+**Positivkontrollen:** neuerer Wurf desselben Vorgangs mit jeder Augenzahl; unveränderte Werte projizieren `spent: true`; Wiederholung des verbrauchten Wurfs bleibt `BOARD_ROLL_SPENT` (Domäne und SQLite); regulärer Schlag mit Kapazität 1 und 2; Stapeln ohne Schlag neben eigener und fremder Figur; dieselben Positionen wie im R2-Schadensfall, regulär durch einen späteren Zug erreicht; Browser-Kontrolle: derselbe Schlag ohne übrige Figur wird projiziert.
+
+**Mutationen (reversibel, alle gefangen, Arbeitsbaum danach sauber):** Server = `boardState*` + `n11-*` (111 Tests), Web = `src/board` + `BoardView` (36).
+
+| Mutation | Server | Web | Browser |
+|---|---|---|---|
+| P1 R1-Prüfung entfernt | 5 rot | — | S16 rot |
+| P2 R1 ohne Vergleich der Wurfnummer (neuere Würfe würden abgewiesen) | 3 rot | — | nicht ausgeführt |
+| P3 R1 nur erster Würfel statt Summe | 1 rot | — | nicht ausgeführt |
+| P4 R1 nur bei nicht geschlossenem Vorgang | 1 rot | — | nicht ausgeführt |
+| P5 R2-Prüfung entfernt | 3 rot | 1 rot | S16 rot |
+| P6 R2 auch ohne Schlag (Stapeln würde abgewiesen) | 2 rot | 1 rot | nicht ausgeführt |
+| P7 R2 nur für eigene Figuren | 1 rot | — | nicht ausgeführt |
+
+**Eigene Testfehler unterwegs:** ein Typfehler im Stapeltest und eine falsche Erwartung im Intake-Test (`INVALID` statt des dokumentierten Ergebnisses `WITHDRAWN`); beide in den Tests korrigiert.
+
+**Dabei gefunden, nicht behoben (außerhalb von R1/R2):** die **Kapazität des Ausgangsfelds vor dem Zug** wird nicht geprüft. Reproduktion: Geometrie mit `t1` Kapazität 1, letzte Bewegung `a1` von `t1` nach `t2` ohne Schlag, `a2.at = t1` → `parseBoardState` akzeptiert, obwohl `a1` und `a2` vor dem Zug gemeinsam auf `t1` gestanden haben müssten. Aus dem Zustand entscheidbar (Bestand auf `from` + 1 ≤ Kapazität), Einordnung wie R1/R2 (nur beschädigte Snapshots; kein regulärer Zug und keine Client-Eingabe erzeugt ihn). Weitere Grenze: Würfelwerte, die bei mehreren Würfeln auf dieselbe **Summe** geändert wurden, erkennt der Brettvergleich nicht.

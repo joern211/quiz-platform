@@ -1,20 +1,20 @@
 # N11 — Abnahme (Anforderungen → Nachweis)
 
 Stand: 04.11.2026. Basis `main` @ `93305a864d855307e64c9dcab8d9675e1b4509a2` (N10 gemergt; main-CI 41819243936 `completed/success`). **N11-Grundlagenpaket umgesetzt / reviewbereit** — nicht „Raus damit! fertig“. **0 neue echte Engine-Verbraucher.** Core-DoD (Master §13.2) bleibt offen.
-Finaler Head, PR-Nummer und die CI am **finalen** Head stehen in der PR-Beschreibung und im Abschlussbericht (ein Commit kann seinen eigenen Hash nicht enthalten). Die lokalen Läufe unten liefen am Codezustand nach der Nachbesserung N11-01 (06.11.2026; letzter Code-/Testcommit, danach nur Dokumente); alle lokal in der Cloud-Sitzung, **nicht** in GitHub-CI. Stand davor (Erstabnahme, PR-Head `b832241`): Server 1679 / Web 794 / E2E 45 / Harness 15, GitHub-CI und E2E grün.
+Finaler Head, PR-Nummer und die CI am **finalen** Head stehen in der PR-Beschreibung und im Abschlussbericht (ein Commit kann seinen eigenen Hash nicht enthalten). Die lokalen Läufe unten liefen am 23.12.2026 am Codezustand nach N11-R1/N11-R2 (`d108ed5`, letzter Code-/Testcommit, danach nur Dokumente); alle lokal in der Cloud-Sitzung, **nicht** in GitHub-CI. Stände davor, jeweils mit grüner GitHub-CI und E2E: Erstabnahme `b832241` (Server 1679 / Web 794 / E2E 45 / Harness 15), N11-01 `334ca74` (1707 / 794 / 45 / 16).
 
-## Prüfläufe (lokal, Linux, Node 22.23.4, nacheinander)
+## Prüfläufe (lokal, Linux, Node 22.24.0, nacheinander)
 | Prüfung | Befehl | Ergebnis |
 |---|---|---|
 | Alles | `pnpm check` (Typecheck, Lint, Test, Build) | Exit 0 |
 | Typecheck | in `pnpm check` | grün, einschließlich Harness `harness/n11-board` (Server- und Web-Projekt) |
 | Lint | in `pnpm check` | 0 Fehler, 109 Warnungen (**identisch zum Ausgangswert**, keine in N11-Dateien); `git diff --check` leer. (Ein Zwischenlauf hatte 12 Fehler in der übernommenen Prüfdatei — ungenutzte Importe/Helfer, behoben, Testkörper unverändert.) |
-| Server | in `pnpm check` | **102 Dateien, 1707 Tests** (Ausgangswert N10: 98 / 1608; +99: `boardState.test.ts` 69, `boardState.cas.integration.test.ts` 25, Prüferdateien `n11-independent-review.test.ts` 4 und `n11-independent-cas-review.test.ts` 1) |
-| Web | in `pnpm check` | **62 Dateien, 794 Tests** (Ausgangswert N10: 60 / 759; +35: `BoardView.test.tsx` 19, `boardIntake.test.ts` 16; unverändert zur Erstabnahme, das geschärfte Projektionsschema ließ alle Fixtures gültig) |
+| Server | in `pnpm check` | **103 Dateien, 1719 Tests** (Ausgangswert N10: 98 / 1608; +111: `boardState.test.ts` 78, `boardState.cas.integration.test.ts` 26, Prüferdateien `n11-independent-review.test.ts` 4, `n11-independent-cas-review.test.ts` 1, `n11-followup-review.test.ts` 2) |
+| Web | in `pnpm check` | **62 Dateien, 795 Tests** (Ausgangswert N10: 60 / 759; +36: `BoardView.test.tsx` und `boardIntake.test.ts`; das geschärfte Projektionsschema ließ alle Fixtures gültig) |
 | Build | in `pnpm check` | grün (bekannte Chunk-Größen-Warnung); der gebaute Server lädt den Brettvertrag im Plain-Node-Strip-Modus (`gameErrorCode`-Whitelist; `rate-limiter.integration.test.ts` startet `dist/app.js`) |
 | E2E | `CI=true pnpm test:e2e -- --project=chromium` (frische SQLite: `migrate deploy` + `db:seed`) | **45 bestanden**, 0 Retries, 0 Skips (wie Ausgangswert). Die E2E-Suite enthält bewusst keine N11-Route. |
-| N11-Harness | `node apps/web/harness/n11-board/check.cjs` | **16 Szenarien** (neu S16 beschädigter Snapshot), am Endstand 2 Läufe hintereinander grün (je ~18 s), danach keine Kindprozesse. Chromium (Playwright), getrennte Kontexte (Halter, anderer Spieler, Viewer), echte Domäne mit echter SQLite |
-| Mutationsprüfung | `review.md` B und F | 23 + 12 Mutanten (Erstabnahme + N11-01), alle gefangen; Browsertreffer für 11 davon; Arbeitsbaum danach sauber |
+| N11-Harness | `node apps/web/harness/n11-board/check.cjs` | **16 Szenarien** (S16 beschädigter Snapshot jetzt mit 6 Beschädigungen einschließlich N11-R1/R2 und einer Positivkontrolle), am Endstand 2 Läufe hintereinander grün (je ~19 s), danach keine Kindprozesse. Chromium (Playwright), getrennte Kontexte (Halter, anderer Spieler, Viewer), echte Domäne mit echter SQLite |
+| Mutationsprüfung | `review.md` B, F und G | 23 + 12 + 7 Mutanten (Erstabnahme + N11-01 + N11-R1/R2), alle gefangen; Browsertreffer für 13 davon; Arbeitsbaum danach sauber |
 Warnungen/Fehler im Lauf: nur vorbestehende Logzeilen (Audio-Prozessor nicht verfügbar im Test, `[WebServer]`-Stacktraces der E2E-Prozesse beim Beenden); keine neuen.
 
 ## Ehrliche Grenzen der Nachweise
@@ -50,3 +50,16 @@ Warnungen/Fehler im Lauf: nur vorbestehende Logzeilen (Audio-Prozessor nicht ver
 | Positivkontrollen (neuerer Wurf desselben Vorgangs, späterer Zug mit neuem Vorgang, Receipt-Replay, Roundtrip) | Domäne „positive controls“, SQLite „positive control“ (zweiter Wurf desselben Vorgangs persistiert, alter Command bleibt Replay, keine neuen Events), Browser S16 (danach reguläre Welt) |
 | Gegenproben übernommen, Testaufbau-Änderungen erklärt | `n11-independent-*.test.ts` (Körper unverändert; nur ungenutzte Importe/Helfer und ein `console.log` entfernt, siehe Kopfkommentar); Fixture-Korrektur im eigenen Zählertest (zweiter Vorgang im selben Zug war gegen N9), `review.md` F |
 | SQLite-Reproduktion grün | Prüfer-Test `n11-independent-cas-review.test.ts`: `revisionBefore 5 = revisionAfter 5`, `a1` bleibt auf `t1` |
+
+## Restfehler N11-R1 / N11-R2 (Nachprüfung zu `334ca74`): Anforderungen → Nachweis
+| Auftrag | Nachweis |
+|---|---|
+| Reproduktion am unveränderten Produktcode | `n11-followup-review.test.ts`: beide rot (`expected [Function] to throw an error`), eigener Commit `26886d1` vor der Korrektur |
+| R1: exakt referenzierter Wurf ↔ Schrittzahl; kein Vergleich bei neuerem Wurf | `assertBoardConsistent`; Domäne „N11-R1“ (5), SQLite, Browser S16; Mutationen P1–P4 |
+| R2: vollständige Rücksetzung in der gemeinsamen Validierung (Server und Client) | `boardLastMoveIssues`; Domäne „N11-R2“ (3), SQLite, `boardIntake.test.ts`, Browser S16; Mutationen P5–P7 |
+| Ablehnung in Mutation und Projektion, nichts verändert, auch nach Wiederladen | SQLite-Test je Befund: Stand, Revision, Events, erfolgreiche Receipts vorher = nachher; Browser S16 |
+| Bisherige Ablehnung beim Wiederholen eines verbrauchten Wurfs | Domäne und SQLite: weiterhin `BOARD_ROLL_SPENT` |
+| Positivkontrollen (neuerer Wurf, unveränderte Werte, Schlag Kapazität 1/2, Stapeln ohne Schlag, späterer Zug mit neuem Vorgang) | Domäne „positive control(s)“, SQLite, Browser-Kontrolle in S16 |
+| Fünf bisherige Gegenproben erhalten | `n11-independent-*.test.ts` unverändert, grün |
+
+Isolierte Datenbanken: Servertests und E2E liefen je gegen eine frische SQLite-Datei (`migrate deploy`, E2E zusätzlich `db:seed`); die N11-Integrationstests und das Harness legen sich eigene temporäre Dateien an.
