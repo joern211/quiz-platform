@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import type { Socket } from 'socket.io-client';
@@ -8,6 +8,7 @@ import { createApp } from '../app.js';
 import { createSessionCookie } from '../auth/session.js';
 import { config } from '../config/index.js';
 import { connectGameClient, gameAck } from '../test-socket-harness.js';
+import { releaseGameClients } from '../games/core/test-cleanup.js';
 import { joinPlayer, roomPreflight } from './core.js';
 import { roomChannel, roomWaitingChannel } from '../sockets/channel.js';
 import { socketIdentityMap } from '../http/middleware/auth.js';
@@ -52,6 +53,11 @@ beforeAll(async () => {
   [cookie, secondCookie] = sessions.map(s => createSessionCookie(s.id, config.sessionSecret));
   app = createApp(); await new Promise<void>(done => app.httpServer.listen(0, '127.0.0.1', done));
   const address = app.httpServer.address(); if (!address || typeof address === 'string') throw Error('No port'); origin = `http://127.0.0.1:${address.port}`;
+});
+afterEach(async () => {
+  // Keep the full room list for the database cleanup in afterAll.
+  await releaseGameClients(sockets, rooms.slice());
+  await vi.waitFor(() => expect(app.io.sockets.sockets.size).toBe(0));
 });
 afterAll(async () => {
   for (const s of sockets) s.disconnect();
