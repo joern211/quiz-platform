@@ -45,9 +45,9 @@ function parseIssue(issue) {
 }
 
 // Use a fixed repository, argument arrays and stdin. No issue content enters a shell.
-function api(path, payload) {
+export function api(path, payload, method = 'POST') {
   const args = ['api', '--hostname', 'github.com', 'repos/' + repo + '/' + path];
-  if (payload) args.push('--method', 'POST', '--input', '-');
+  if (payload) args.push('--method', method, '--input', '-');
   return JSON.parse(execFileSync('gh', args, { encoding: 'utf8', input: JSON.stringify(payload),
     timeout: 30000, maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] }));
 }
@@ -104,7 +104,8 @@ export function checkOrder(number, request = api, expected) {
   const current = request(path);
   requireValid(['id', 'number', 'title', 'body', 'state', 'updated_at', 'html_url']
     .every(key => issue[key] === current[key]), 'Issue während der Prüfung geändert');
-  return { status, paket: order.paket, number, url: issue.html_url, command, digest };
+  return { status, paket: order.paket, number, url: issue.html_url, command, digest,
+    ...(status === 'FREIGEGEBEN' ? { approvalId: last.id } : {}) };
 }
 
 function main() {
