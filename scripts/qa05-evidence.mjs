@@ -51,7 +51,7 @@ function failedTest(run, pr, io) {
   return assertion(step, io.logs(failed.id));
 }
 
-const query = 'query($number:Int!){repository(owner:"joern211",name:"quiz-platform"){pullRequest(number:$number){headRefOid reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved isOutdated comments(first:1){nodes{databaseId}}}}}}}';
+const query = 'query($number:Int!){repository(owner:"joern211",name:"quiz-platform"){pullRequest(number:$number){headRefOid reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved isOutdated comments(first:1){nodes{fullDatabaseId}}}}}}}';
 
 function findings(pr, io) {
   const path = 'pulls/' + pr.number;
@@ -64,7 +64,7 @@ function findings(pr, io) {
   const result = [];
   for (const t of live.reviewThreads.nodes) {
     if (t.isResolved !== false || t.isOutdated !== false) continue;
-    const id = t.comments.nodes[0].databaseId;
+    const id = Number(t.comments.nodes[0].fullDatabaseId);
     const c = notes.find(n => n.id === id);
     if (!Number.isSafeInteger(id) || !c || !codex(c) || c.original_commit_id !== pr.head.sha ||
         c.commit_id !== pr.head.sha || !reviews.some(r => r.id === c.pull_request_review_id)) continue;

@@ -1,0 +1,19 @@
+name: QA05 Review signal
+run-name: QA05 review ${{ github.event.pull_request.number }} ${{ github.event.review.commit_id }} ${{ github.event.review.id }}
+on:
+  pull_request_review:
+    types: [submitted]
+permissions: {}
+jobs:
+  signal:
+    if: >-
+      vars.QA05_MODE == 'subscription-only' && vars.QA05_PR != '' &&
+      github.repository == 'joern211/quiz-platform' && github.run_attempt == '1' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.number == vars.QA05_PR && github.event.pull_request.draft &&
+      startsWith(github.event.pull_request.head.ref, 'qa03/issue-') &&
+      github.event.review.user.id == 199175422 && github.event.review.commit_id == github.event.pull_request.head.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "Review eingegangen. Prüfung erfolgt auf main."

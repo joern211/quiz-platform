@@ -1,3 +1,6 @@
+import { collect, stage } from './qa05-run.mjs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { Buffer } from 'node:buffer';
 import { claim, inspect, publish } from './qa05.mjs';
 import test from 'node:test';
@@ -12,7 +15,7 @@ function setup(review = false) {
   d.jobs.forEach((j, i) => Object.assign(j, { id: 21 + i, run_id: 30 }));
   d.jobs[0].steps.unshift({ name: 'Server tests', conclusion: 'success' });
   d.jobs[2].steps.push({ name: 'Run actions/upload-artifact@v4', conclusion: 'success' });
-  d.thread = { isResolved: false, isOutdated: false, comments: { nodes: [{ databaseId: 72 }] } };
+  d.thread = { isResolved: false, isOutdated: false, comments: { nodes: [{ fullDatabaseId: '72' }] } };
   d.signal = { ...d.run, actor: codex, id: 45, workflow_id: 51, event: 'pull_request_review',
     path: '.github/workflows/qa05-review.yml', display_title: 'QA05 review 31 ' + head + ' 71' };
   const get = p => {
@@ -230,4 +233,22 @@ test('review changed or resolved during correction', () => {
   d.thread.isResolved = true;
   assert.throws(d.publish);
   assert.equal(d.writes.length, 0);
+});
+
+test('staging returns only successful changed text, never symlinks or extra files', t => {
+  const temp = mkdtempSync(tmpdir() + '/qa05-');
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const work = temp + '/stage', manifest = temp + '/manifest';
+  const d = pilot();
+  d.claim();
+  stage(d.start(), work, manifest);
+  assert.throws(() => collect('success', work, manifest));
+  writeFileSync(work + '/other', 'ignore');
+  const target = work + '/' + path;
+  writeFileSync(target, 'fixed');
+  assert.throws(() => collect('failure', work, manifest));
+  assert.deepEqual(collect('success', work, manifest), { head, files: [{ path, content: 'fixed' }] });
+  rmSync(target);
+  symlinkSync(manifest, target);
+  assert.throws(() => collect('success', work, manifest));
 });

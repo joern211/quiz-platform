@@ -16,6 +16,19 @@ echo "PR #$pr | $sha | Basis $base"
 jq -r '"Branch " + .head.ref + " → " + .base.ref' <<< "$data"
 echo "Letzte gespeicherte Schritte"
 gh api --paginate "repos/$repo/pulls/$pr/commits?per_page=100" --jq '.[] | [.sha[0:8], (.commit.message | split("\n")[0])] | @tsv' | tail -5
+if [[ $(jq -r '.head.ref' <<< "$data") =~ ^qa03/issue-[1-9][0-9]*$ ]]; then
+  echo "QA05 · verbrauchte Versuche einschließlich Abbruch (maximal zwei)"
+  refs=$(gh api "repos/$repo/git/matching-refs/tags/qa05/pr-$pr/" |
+    jq -er 'if type=="array" and length<=2 then map(.object.sha) | join(" ") else error("Unklares Budget") end')
+  if [[ -z "$refs" ]]; then echo "Keine Reservierung"; fi
+  for id in $refs; do
+    [[ "$id" =~ ^[a-f0-9]{40}$ ]] || exit 1
+    gh api "repos/$repo/git/tags/$id" |
+      jq -er --arg sha "$sha" --arg repo "$repo" '.message | fromjson |
+        [.slot,.cause,.head,("https://github.com/" + $repo + "/actions/runs/" + .run),
+         (if .head==$sha then "Stand unverändert – manuell klären" else "Korrektur im Commit prüfen, neue CI und QA04 abgleichen" end)] | @tsv'
+  done
+fi
 echo "Aktuellster CI-Lauf für diesen PR-Stand"
 gh api "repos/$repo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$sha&per_page=100" |
   jq -r --argjson pr "$pr" --arg base "$base" --arg sha "$sha" '[.workflow_runs[] | select(.head_sha==$sha and
