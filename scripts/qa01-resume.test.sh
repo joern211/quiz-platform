@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Offline fixtures. Never invoke a local gh account.
+set -euo pipefail
+export head_id=$(printf 'a%.0s' {1..40})
+export base_id=$(printf 'b%.0s' {1..40})
+gh() {
+  case "$*" in
+    *graphql*)
+      if [[ $mode == unavailable ]]; then echo '{"errors":[{}]}'; return; fi
+      echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":true,"comments":{"nodes":[{"bodyText":"CLOSED"}]}}]}}}}}'
+      echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer"},"bodyText":"FIRST","originalCommit":{"oid":"'$head_id'"}}]}},{"isResolved":false,"isOutdated":true,"comments":{"nodes":[{"bodyText":"SECOND"}]}}]}}}}}'
+      ;;
+    *commits*) echo "abc test" ;;
+    *reviews*) echo '[]' ;;
+    *runs*) echo '{"workflow_runs":[{"id":2,"head_sha":"'$head_id'","pull_requests":[{"number":42,"base":{"sha":"'$head_id'"}}],"conclusion":"success","html_url":"WRONG"},{"id":1,"head_sha":"'$head_id'","pull_requests":[{"number":42,"base":{"sha":"'$base_id'"}}],"conclusion":"failure","html_url":"RIGHT"}]}' ;;
+    *pulls/42)
+      if [[ $mode == moved && -e $marker ]]; then echo '{}'; return; fi
+      touch "$marker"
+      echo '{"state":"open","head":{"repo":{"full_name":"joern211/quiz-platform"},"ref":"test","sha":"'$head_id'"},"base":{"ref":"main","sha":"'$base_id'"}}'
+      ;;
+    *) return 1 ;;
+  esac
+}
+export -f gh
+fixture=$(mktemp -d)
+export marker="$fixture/seen"
+trap 'rm -f "$marker"; rmdir "${marker%/*}"' EXIT
+script=$(dirname "$0")/qa01-resume.sh
+out=$(mode=ok bash "$script" 42)
+[[ $out == *RIGHT*failure* && $out != *WRONG* && $out != *CLOSED* && $out == *aktuell*FIRST*veraltet*SECOND* ]]
+for scenario in moved unavailable; do
+  rm -f "$marker"
+  if mode=$scenario bash "$script" 42 >/dev/null 2>&1; then exit 1; fi
+done
+if mode=ok bash "$script" '42/invalid' >/dev/null 2>&1; then exit 1; fi
+echo 'QA01 handoff checks passed'

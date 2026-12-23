@@ -32,7 +32,9 @@ jobs:
           node-version-file: .nvmrc
 
       - name: Audit self-test
-        run: node --test scripts/qa01.test.mjs
+        run: |
+          node --test scripts/qa01.test.mjs
+          bash scripts/qa01-resume.test.sh
 
       - name: Enable Corepack
         run: corepack enable
