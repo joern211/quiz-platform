@@ -29,6 +29,20 @@ if [[ $(jq -r '.head.ref' <<< "$data") =~ ^qa03/issue-[1-9][0-9]*$ ]]; then
          (if .head==$sha then "Stand unverändert – manuell klären" else "Korrektur im Commit prüfen, neue CI und QA04 abgleichen" end)] | @tsv'
   done
 fi
+issue=$(jq -r 'if (.head.ref | test("^qa03/issue-[1-9][0-9]*$")) then .head.ref | split("-")[-1]
+  else [(.body // "") | scan("(?m)^Refs #([1-9][0-9]*)[ \\r]*$") | .[0]] |
+  if length==1 then .[0] else "" end end' <<< "$data")
+if [[ "$issue" =~ ^[1-9][0-9]*$ ]]; then
+  echo "QA06 · zuletzt gemeldete Pause im Auftrag #$issue"
+  gh api --paginate "repos/$repo/issues/$issue/comments?per_page=100" | jq -ers '
+    add | arrays | map(select(.user.id==330038437 and .user.type=="User" and
+      (.body | test("^/qa0[26]( |$)")))) |
+    if length==0 then "Keine Anweisung gefunden. QA02 separat prüfen."
+    else last | [.id, (.body | split(" ") | .[0:2] | join(" ")), .html_url,
+      "Freigabe, Kontingent und gespeicherten Stand prüfen. Keine automatische Freigabe."] | @tsv end'
+  gh api "repos/$repo/git/matching-refs/tags/qa06/issue-$issue/" |
+    jq -er 'if type=="array" then map(.ref) | join("\n") else error("Unklarer Pausenstand") end'
+fi
 echo "Aktuellster CI-Lauf für diesen PR-Stand"
 gh api "repos/$repo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$sha&per_page=100" |
   jq -r --argjson pr "$pr" --arg base "$base" --arg sha "$sha" '[.workflow_runs[] | select(.head_sha==$sha and
