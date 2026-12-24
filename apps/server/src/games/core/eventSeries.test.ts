@@ -157,6 +157,7 @@ describe('scope, version and command form', () => {
     const state = e0();
     for (const command of [
       { ...valid, type: 'START_EVENT' }, { ...valid, type: 'PREPARE_GAME' }, { ...valid, type: 'SKIP_GAME' }, { ...valid, type: undefined },
+      { ...valid, type: 'BIND_RUN' }, { ...valid, type: 'CLOSE_GAME' },
       { ...valid, expectedVersion: '4' }, { ...valid, expectedVersion: 0 }, { ...valid, expectedVersion: 4.5 }, { ...valid, expectedVersion: Number.NaN },
       { ...valid, expectedVersion: Number.MAX_SAFE_INTEGER + 1 }, { ...valid, eventSeriesId: undefined }, null, 'ADD_GAME', [], 42,
     ]) expectRefused(state, command, 'EVENT_SERIES_COMMAND_INVALID');
@@ -234,6 +235,258 @@ describe('strict loading (parseEventSeriesState)', () => {
   it('never repairs: a damaged state also blocks every command', () => {
     const state = mutate(s => { s.games[1].eventGameId = 'g1'; });
     expectRefused(state, { type: 'REMOVE_GAME', eventSeriesId: 'ev-1', expectedVersion: 4, eventGameId: 'g1' }, 'EVENT_SERIES_STATE_INVALID');
+  });
+});
+
+// ── N12B2 ────────────────────────────────────────────────────
+
+type Cmd = Record<string, unknown>;
+const cmd = (state: EventSeriesState, type: string, extra: Cmd = {}): Cmd => ({ type, eventSeriesId: state.eventSeriesId, expectedVersion: state.eventStateVersion, ...extra });
+const run = (state: EventSeriesState, type: string, extra: Cmd = {}): EventSeriesState => applyEventSeriesCommand(state, cmd(state, type, extra));
+const start = (state: EventSeriesState) => run(state, 'START_EVENT');
+const prepare = (state: EventSeriesState, eventGameId: string) => run(state, 'PREPARE_GAME', { eventGameId });
+const cancel = (state: EventSeriesState, eventGameId: string) => run(state, 'CANCEL_PREPARATION', { eventGameId });
+const skip = (state: EventSeriesState, eventGameId: string) => run(state, 'SKIP_GAME', { eventGameId });
+const states = (state: EventSeriesState) => state.games.map(game => `${game.eventGameId}:${game.state}`);
+
+describe('START_EVENT', () => {
+  it('freezes the config, moves to ACTIVE and raises the version once (both modes)', () => {
+    for (const mode of ['FIXED_ORDER', 'FLEXIBLE_ORDER'] as const) {
+      const state = e0(mode);
+      const started = start(state);
+      expect(started.phase).toBe('ACTIVE');
+      expect(started.config).toEqual({ schemaVersion: 1, orderMode: mode });
+      expect(started.eventStateVersion).toBe(5);
+      expect(started.games).toEqual(state.games);
+      expect(state.phase).toBe('SETUP');
+      expect(state.config).toBeNull();
+    }
+  });
+  it('is possible with an empty programme and allows ADD_GAME afterwards', () => {
+    const started = start(createEventSeries({ eventSeriesId: 'ev-1', orderMode: 'FLEXIBLE_ORDER' }));
+    expect(started.eventStateVersion).toBe(2);
+    const added = add(started, 'g1', 'jeopardy');
+    expect(states(added)).toEqual(['g1:SCHEDULED']);
+    expect(states(prepare(added, 'g1'))).toEqual(['g1:SETUP']);
+  });
+  it('refuses a second start and extra fields without change', () => {
+    const started = start(e0());
+    expectRefused(started, cmd(started, 'START_EVENT'), 'EVENT_SERIES_PHASE_INVALID');
+    const state = e0();
+    expectRefused(state, cmd(state, 'START_EVENT', { eventGameId: 'g1' }), 'EVENT_SERIES_COMMAND_INVALID');
+    expectRefused(state, { ...cmd(state, 'START_EVENT'), expectedVersion: 3 }, 'EVENT_SERIES_VERSION_STALE');
+    expectRefused(state, { ...cmd(state, 'START_EVENT'), eventSeriesId: 'ev-2' }, 'EVENT_SERIES_SCOPE_MISMATCH');
+  });
+});
+
+describe('PREPARE_GAME and CANCEL_PREPARATION', () => {
+  it('FIXED_ORDER only prepares the next SCHEDULED entry', () => {
+    const started = start(e0('FIXED_ORDER'));
+    expectRefused(started, cmd(started, 'PREPARE_GAME', { eventGameId: 'g2' }), 'EVENT_SERIES_ORDER_INVALID');
+    expectRefused(started, cmd(started, 'PREPARE_GAME', { eventGameId: 'g3' }), 'EVENT_SERIES_ORDER_INVALID');
+    const prepared = prepare(started, 'g1');
+    expect(states(prepared)).toEqual(['g1:SETUP', 'g2:SCHEDULED', 'g3:SCHEDULED']);
+    expect(prepared.phase).toBe('ACTIVE');
+    expect(prepared.eventStateVersion).toBe(6);
+  });
+  it('FIXED_ORDER next entry skips closed entries', () => {
+    const skipped = skip(start(e0('FIXED_ORDER')), 'g1');
+    expectRefused(skipped, cmd(skipped, 'PREPARE_GAME', { eventGameId: 'g3' }), 'EVENT_SERIES_ORDER_INVALID');
+    expect(states(prepare(skipped, 'g2'))).toEqual(['g1:CLOSED', 'g2:SETUP', 'g3:SCHEDULED']);
+  });
+  it('FLEXIBLE_ORDER allows any planned entry and keeps the list order', () => {
+    const prepared = prepare(start(e0('FLEXIBLE_ORDER')), 'g3');
+    expect(states(prepared)).toEqual(['g1:SCHEDULED', 'g2:SCHEDULED', 'g3:SETUP']);
+  });
+  it('allows at most one current entry', () => {
+    for (const mode of ['FIXED_ORDER', 'FLEXIBLE_ORDER'] as const) {
+      const prepared = prepare(start(e0(mode)), 'g1');
+      expectRefused(prepared, cmd(prepared, 'PREPARE_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+      expectRefused(prepared, cmd(prepared, 'PREPARE_GAME', { eventGameId: 'g2' }), 'EVENT_SERIES_PHASE_INVALID');
+    }
+  });
+  it('refuses wrong phase, unknown id and wrong shape', () => {
+    const state = e0('FLEXIBLE_ORDER');
+    expectRefused(state, cmd(state, 'PREPARE_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_PHASE_INVALID');
+    const started = start(state);
+    expectRefused(started, cmd(started, 'PREPARE_GAME', { eventGameId: 'zz' }), 'EVENT_SERIES_GAME_UNKNOWN');
+    expectRefused(started, cmd(started, 'PREPARE_GAME'), 'EVENT_SERIES_COMMAND_INVALID');
+    expectRefused(started, cmd(started, 'PREPARE_GAME', { eventGameId: 'g1', gameSlug: 'jeopardy' }), 'EVENT_SERIES_COMMAND_INVALID');
+    expectRefused(started, { ...cmd(started, 'PREPARE_GAME', { eventGameId: 'g1' }), expectedVersion: 4 }, 'EVENT_SERIES_VERSION_STALE');
+    expectRefused(started, { ...cmd(started, 'PREPARE_GAME', { eventGameId: 'g1' }), eventSeriesId: 'ev-2' }, 'EVENT_SERIES_SCOPE_MISMATCH');
+  });
+  it('refuses to prepare a skipped entry', () => {
+    const skipped = skip(start(e0('FLEXIBLE_ORDER')), 'g1');
+    expectRefused(skipped, cmd(skipped, 'PREPARE_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+  });
+  it('CANCEL_PREPARATION resets the entry and stays in ACTIVE (INTERMISSION not reachable)', () => {
+    const prepared = prepare(start(e0('FIXED_ORDER')), 'g1');
+    const cancelled = cancel(prepared, 'g1');
+    expect(states(cancelled)).toEqual(['g1:SCHEDULED', 'g2:SCHEDULED', 'g3:SCHEDULED']);
+    expect(cancelled.phase).toBe('ACTIVE');
+    expect(cancelled.eventStateVersion).toBe(7);
+    expect(states(prepare(cancelled, 'g1'))[0]).toBe('g1:SETUP');
+    expect(cancelled.games).toEqual(e0('FIXED_ORDER').games);
+  });
+  it('CANCEL_PREPARATION refuses entries that are not prepared, unknown ids and a double cancel', () => {
+    const started = start(e0('FLEXIBLE_ORDER'));
+    expectRefused(started, cmd(started, 'CANCEL_PREPARATION', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefused(started, cmd(started, 'CANCEL_PREPARATION', { eventGameId: 'zz' }), 'EVENT_SERIES_GAME_UNKNOWN');
+    const cancelled = cancel(prepare(started, 'g2'), 'g2');
+    expectRefused(cancelled, cmd(cancelled, 'CANCEL_PREPARATION', { eventGameId: 'g2' }), 'EVENT_SERIES_GAME_LOCKED');
+    const skipped = skip(started, 'g1');
+    expectRefused(skipped, cmd(skipped, 'CANCEL_PREPARATION', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+  });
+});
+
+describe('SKIP_GAME', () => {
+  it('closes a SCHEDULED entry without run, playOrder and result; phase unchanged', () => {
+    const started = start(e0('FIXED_ORDER'));
+    const skipped = skip(started, 'g1');
+    expect(skipped.games[0]).toEqual({
+      eventGameId: 'g1', gameSlug: 'wissensduell', state: 'CLOSED', playOrder: null, run: null, outcome: 'SKIPPED_BEFORE_START', result: null,
+    });
+    expect(skipped.phase).toBe('ACTIVE');
+    expect(skipped.eventStateVersion).toBe(6);
+    expect(states(prepare(skipped, 'g2'))).toEqual(['g1:CLOSED', 'g2:SETUP', 'g3:SCHEDULED']);
+  });
+  it('is possible while another entry is prepared', () => {
+    const prepared = prepare(start(e0('FLEXIBLE_ORDER')), 'g2');
+    expect(states(skip(prepared, 'g1'))).toEqual(['g1:CLOSED', 'g2:SETUP', 'g3:SCHEDULED']);
+    const fixed = prepare(start(e0('FIXED_ORDER')), 'g1');
+    expect(states(skip(fixed, 'g3'))).toEqual(['g1:SETUP', 'g2:SCHEDULED', 'g3:CLOSED']);
+  });
+  it('refuses before the start, for prepared and for already skipped entries, and unknown ids', () => {
+    const state = e0();
+    expectRefused(state, cmd(state, 'SKIP_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_PHASE_INVALID');
+    const started = start(state);
+    expectRefused(started, cmd(started, 'SKIP_GAME', { eventGameId: 'zz' }), 'EVENT_SERIES_GAME_UNKNOWN');
+    const prepared = prepare(started, 'g1');
+    expectRefused(prepared, cmd(prepared, 'SKIP_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+    const skipped = skip(started, 'g1');
+    expectRefused(skipped, cmd(skipped, 'SKIP_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefused(started, cmd(started, 'SKIP_GAME'), 'EVENT_SERIES_COMMAND_INVALID');
+    expectRefused(started, { ...cmd(started, 'SKIP_GAME', { eventGameId: 'g1' }), expectedVersion: 1 }, 'EVENT_SERIES_VERSION_STALE');
+  });
+  it('keeps a skipped entry permanent: no remove, no reorder', () => {
+    const skipped = skip(start(e0('FLEXIBLE_ORDER')), 'g2');
+    expectRefused(skipped, cmd(skipped, 'REMOVE_GAME', { eventGameId: 'g2' }), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefused(skipped, cmd(skipped, 'REORDER_GAMES', { orderedGameIds: ['g1', 'g2', 'g3'] }), 'EVENT_SERIES_ORDER_INVALID');
+    const reordered = reorder(skipped, ['g3', 'g1']);
+    expect(states(reordered)).toEqual(['g3:SCHEDULED', 'g2:CLOSED', 'g1:SCHEDULED']);
+    expect(reordered.games[1]).toEqual(skipped.games[1]);
+  });
+});
+
+describe('programme management in ACTIVE', () => {
+  it('ADD_GAME appends, REMOVE_GAME removes only planned entries', () => {
+    const prepared = prepare(start(e0('FIXED_ORDER')), 'g1');
+    const added = add(prepared, 'g4', 'jeopardy');
+    expect(states(added)).toEqual(['g1:SETUP', 'g2:SCHEDULED', 'g3:SCHEDULED', 'g4:SCHEDULED']);
+    expectRefused(added, cmd(added, 'REMOVE_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+    const removed = run(added, 'REMOVE_GAME', { eventGameId: 'g3' });
+    expect(states(removed)).toEqual(['g1:SETUP', 'g2:SCHEDULED', 'g4:SCHEDULED']);
+  });
+  it('REORDER_GAMES permutes only SCHEDULED slots; prepared and closed entries keep their position', () => {
+    const base = add(e0('FLEXIBLE_ORDER'), 'g4', 'jeopardy');
+    let state = skip(start(base), 'g1');
+    state = prepare(state, 'g3');
+    // slots: g1 closed, g2 planned, g3 prepared, g4 planned
+    const next = reorder(state, ['g4', 'g2']);
+    expect(states(next)).toEqual(['g1:CLOSED', 'g4:SCHEDULED', 'g3:SETUP', 'g2:SCHEDULED']);
+    expect(next.games[0]).toEqual(state.games[0]);
+    expect(next.games[2]).toEqual(state.games[2]);
+    expect(next.eventStateVersion).toBe(state.eventStateVersion + 1);
+    for (const list of [['g2', 'g3', 'g4'], ['g1', 'g2', 'g4'], ['g2'], ['g2', 'g2'], ['g2', 'g4', 'g4']]) {
+      expectRefused(state, cmd(state, 'REORDER_GAMES', { orderedGameIds: list }), 'EVENT_SERIES_ORDER_INVALID');
+    }
+  });
+  it('REORDER_GAMES in FIXED_ORDER with a prepared entry keeps the invariants', () => {
+    const state = prepare(start(e0('FIXED_ORDER')), 'g1');
+    const next = reorder(state, ['g3', 'g2']);
+    expect(states(next)).toEqual(['g1:SETUP', 'g3:SCHEDULED', 'g2:SCHEDULED']);
+    expect(parseEventSeriesState(next)).toEqual(next);
+    const cancelled = cancel(next, 'g1');
+    expectRefused(cancelled, cmd(cancelled, 'PREPARE_GAME', { eventGameId: 'g3' }), 'EVENT_SERIES_ORDER_INVALID');
+    expect(states(prepare(cancelled, 'g1'))).toEqual(['g1:SETUP', 'g3:SCHEDULED', 'g2:SCHEDULED']);
+  });
+  it('reorder after cancel in FIXED_ORDER lets the new first entry be prepared', () => {
+    const cancelled = cancel(prepare(start(e0('FIXED_ORDER')), 'g1'), 'g1');
+    const next = reorder(cancelled, ['g2', 'g3', 'g1']);
+    expect(states(prepare(next, 'g2'))[0]).toBe('g2:SETUP');
+    expectRefused(next, cmd(next, 'PREPARE_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_ORDER_INVALID');
+  });
+  it('raises the version by one over a long sequence and survives a JSON roundtrip at every step', () => {
+    let state = createEventSeries({ eventSeriesId: 'ev-1', orderMode: 'FIXED_ORDER' });
+    const steps: Array<(s: EventSeriesState) => EventSeriesState> = [
+      start, s => add(s, 'a', 'wissensduell'), s => add(s, 'b', 'jeopardy'), s => prepare(s, 'a'), s => cancel(s, 'a'),
+      s => skip(s, 'a'), s => prepare(s, 'b'), s => cancel(s, 'b'),
+    ];
+    steps.forEach((step, index) => {
+      state = parseEventSeriesState(clone(step(state)));
+      expect(state.eventStateVersion).toBe(index + 2);
+    });
+    expect(states(state)).toEqual(['a:CLOSED', 'b:SCHEDULED']);
+  });
+  it('reports version exhaustion for the new commands without change', () => {
+    const top = { ...start(e0('FLEXIBLE_ORDER')), eventStateVersion: Number.MAX_SAFE_INTEGER };
+    const at = (type: string, extra: Cmd = {}) => ({ type, eventSeriesId: 'ev-1', expectedVersion: Number.MAX_SAFE_INTEGER, ...extra });
+    expectRefused(top, at('PREPARE_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_VERSION_EXHAUSTED');
+    expectRefused(top, at('SKIP_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_VERSION_EXHAUSTED');
+    expectRefused({ ...e0(), eventStateVersion: Number.MAX_SAFE_INTEGER }, at('START_EVENT'), 'EVENT_SERIES_VERSION_EXHAUSTED');
+    const prepared = { ...prepare(start(e0('FLEXIBLE_ORDER')), 'g1'), eventStateVersion: Number.MAX_SAFE_INTEGER };
+    expectRefused(prepared, at('CANCEL_PREPARATION', { eventGameId: 'g1' }), 'EVENT_SERIES_VERSION_EXHAUSTED');
+  });
+});
+
+describe('strict loading of ACTIVE states', () => {
+  const mutate = (build: () => EventSeriesState, fn: (state: Record<string, any>) => void) => { const state = clone(build()) as Record<string, any>; fn(state); return state; };
+  const started = (mode: EventSeriesOrderMode = 'FIXED_ORDER') => start(e0(mode));
+  const prepared = (mode: EventSeriesOrderMode = 'FIXED_ORDER') => prepare(started(mode), 'g1');
+  const skippedState = () => skip(started(), 'g1');
+
+  it('accepts every reachable combination and old N12B1 SETUP states', () => {
+    for (const mode of ['FIXED_ORDER', 'FLEXIBLE_ORDER'] as const) {
+      for (const state of [started(mode), prepared(mode), cancel(prepared(mode), 'g1'), skip(started(mode), 'g1'), skip(prepared(mode), 'g2')]) {
+        expect(parseEventSeriesState(clone(state))).toEqual(state);
+      }
+      expect(parseEventSeriesState(start(createEventSeries({ eventSeriesId: 'ev-1', orderMode: mode })))).toBeTruthy();
+    }
+    const legacy = { kind: 'EVENT_SERIES', schemaVersion: 1, eventSeriesId: 'ev-1', eventStateVersion: 1, phase: 'SETUP', orderMode: 'FIXED_ORDER', config: null, games: [] };
+    expect(parseEventSeriesState(legacy).phase).toBe('SETUP');
+  });
+  it('rejects damaged or unreachable states with STATE_INVALID', () => {
+    const damaged: Record<string, unknown> = {
+      'ACTIVE without config': mutate(started, s => { s.config = null; }),
+      'config other mode': mutate(started, s => { s.config.orderMode = 'FLEXIBLE_ORDER'; }),
+      'config unknown schemaVersion': mutate(started, s => { s.config.schemaVersion = 2; }),
+      'config extra field': mutate(started, s => { s.config.extra = 1; }),
+      'config invalid mode': mutate(started, s => { s.config.orderMode = 'RANDOM'; }),
+      'SETUP with config': mutate(() => e0(), s => { s.config = { schemaVersion: 1, orderMode: 'FIXED_ORDER' }; }),
+      'SETUP with prepared entry': mutate(() => e0(), s => { s.games[0].state = 'SETUP'; }),
+      'SETUP with skipped entry': mutate(() => e0(), s => { s.games[0].state = 'CLOSED'; s.games[0].outcome = 'SKIPPED_BEFORE_START'; }),
+      'phase INTERMISSION': mutate(started, s => { s.phase = 'INTERMISSION'; }),
+      'two prepared entries': mutate(() => started('FLEXIBLE_ORDER'), s => { s.games[0].state = 'SETUP'; s.games[1].state = 'SETUP'; }),
+      'FIXED planned before prepared': mutate(started, s => { s.games[1].state = 'SETUP'; }),
+      'game ACTIVE': mutate(prepared, s => { s.games[0].state = 'ACTIVE'; }),
+      'prepared with run': mutate(prepared, s => { s.games[0].run = { roomId: 'r', runIndex: 1, engineVersion: 1 }; }),
+      'prepared with playOrder': mutate(prepared, s => { s.games[0].playOrder = 1; }),
+      'prepared with outcome': mutate(prepared, s => { s.games[0].outcome = 'COMPLETED'; }),
+      'scheduled with outcome': mutate(started, s => { s.games[0].outcome = 'SKIPPED_BEFORE_START'; }),
+      'closed without outcome': mutate(skippedState, s => { s.games[0].outcome = null; }),
+      'closed outcome COMPLETED': mutate(skippedState, s => { s.games[0].outcome = 'COMPLETED'; }),
+      'closed outcome ABORTED_NO_RESULT': mutate(skippedState, s => { s.games[0].outcome = 'ABORTED_NO_RESULT'; }),
+      'skipped with run': mutate(skippedState, s => { s.games[0].run = { roomId: 'r', runIndex: 1, engineVersion: 1 }; }),
+      'skipped with playOrder': mutate(skippedState, s => { s.games[0].playOrder = 1; }),
+      'skipped with result': mutate(skippedState, s => { s.games[0].result = { resultId: 'r', resultRevision: 1 }; }),
+      'skipped outcome missing': mutate(skippedState, s => { delete s.games[0].outcome; }),
+      'duplicate id in ACTIVE': mutate(started, s => { s.games[1].eventGameId = 'g1'; }),
+    };
+    for (const [name, raw] of Object.entries(damaged)) expect([name, codeOf(() => parseEventSeriesState(raw))]).toEqual([name, 'EVENT_SERIES_STATE_INVALID']);
+  });
+  it('a damaged ACTIVE state blocks every command', () => {
+    const raw = mutate(started, s => { s.config = null; });
+    expectRefused(raw, { type: 'SKIP_GAME', eventSeriesId: 'ev-1', expectedVersion: 5, eventGameId: 'g1' }, 'EVENT_SERIES_STATE_INVALID');
   });
 });
 
