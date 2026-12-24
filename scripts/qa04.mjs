@@ -117,8 +117,17 @@ export function binding(pr, get, pauseId, env = process.env) {
   const generated = /^qa03\/issue-([1-9]\d*)$/.exec(branch);
   const refs = [...text.matchAll(/^Refs #(\d+)\s*$/gm)];
   const digests = [...text.matchAll(/^QA02(?:-Prüfsumme)? `?([0-9a-f]{64})`?\s*$/gm)];
-  if (!generated && !qa03Author(pr, env) && !/QA02|Refs #/i.test(text) && !/^qa0[234]\//.test(branch)) return null;
+  // Maintenance PRs can discuss QA02 without being QA02 work orders. Only
+  // explicit binding markers, an order-specific title/branch or an automation
+  // author require the full binding. Recognize incomplete/malformed marker
+  // lines as claims too; never downgrade an actual order to an ordinary PR.
+  const orderBranch = /^qa0[234]\/issue(?:-|\/|$)/.test(branch);
+  const orderTitle = /^\[QA02\//i.test(pr.title ?? '') || / · Auftrag #[1-9]\d*$/.test(pr.title ?? '');
+  const markerLine = /^[ \t]*(?:[-*][ \t]+)?(?:Refs[ \t]+#|QA02(?:-Prüfsumme(?:[ \t:]|$)|[ \t]+`?[0-9a-f]{8,}|[ \t]*$))/mi.test(text);
+  if (!generated && !qa03Author(pr, env) && !orderBranch && !orderTitle &&
+      !refs.length && !digests.length && !markerLine) return null;
   guard(refs.length === 1 && digests.length === 1 && (!qa03Author(pr, env) || generated) &&
+    (!/^qa03\/issue(?:-|\/|$)/.test(branch) || generated) &&
     (!generated || generated[1] === refs[0][1]), 'QA02-Verknüpfung unklar');
   const checked = checkOrder(Number(refs[0][1]), get);
   guard(checked.hold === pauseId && checked.status === 'FREIGEGEBEN' && checked.digest === digests[0][1] &&
@@ -269,8 +278,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const report = handoff(process.env, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')));
       if (report.state === 'MANUELLE_SPERRE') process.stdout.write('::warning::' + describe(report) + '\n');
       summary = '### QA04 · PR #' + report.number + ' · `' + report.head + '`\n\n' + describe(report);
-    } catch {
-      summary = '### QA04 · OFFEN\n\nNachweis fehlt oder Stand, Berechtigung oder Anfrage unklar. CI, Freigabe und PR prüfen. Keine automatische Wiederholung.';
+    } catch (error) {
+      // Only fixed internal labels are safe to expose; GitHub/API error text
+      // may contain external data. Actual missing evidence still fails closed.
+      const labels = ['QA02-Verknüpfung unklar', 'Keine aktuelle QA02-Freigabe', 'PR nicht berechtigt',
+        'CI-Nachweis fehlt', 'CI-Ergebnis unpassend oder veraltet', 'Neuerer oder offener CI-Lauf',
+        'Unvollständige Prüfungen', 'QA08 verlangt einen einzigen nativen Review-Auslöser'];
+      const detail = labels.includes(error?.message) ? '\n\nUrsache: ' + error.message + '.' : '';
+      summary = '### QA04 · OFFEN\n\nNachweis fehlt oder Stand, Berechtigung oder Anfrage unklar. CI, Freigabe und PR prüfen. Keine automatische Wiederholung.' + detail;
       process.exitCode = 1;
     }
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + '\n');

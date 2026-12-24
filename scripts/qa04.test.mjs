@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkOrder } from './qa02.mjs';
-import { dispatch, evidence, handoff, describe } from './qa04.mjs';
+import { binding, dispatch, evidence, handoff, describe } from './qa04.mjs';
 import { fixture, head, base, other, owner, codex, formal, note, repo } from './qa04.fixture.mjs';
 
 test('approved draft with empty GitHub mapping sends one comment and stays open', () => {
@@ -21,10 +21,63 @@ test('ordinary owner PR without QA02 binding works', () => {
   const d = fixture();
   d.pr.user = owner;
   d.pr.head.ref = d.run.head_branch = 'feature/example';
+  d.pr.title = 'Feature example';
   d.pr.body = 'Test';
   d.run.pull_requests = [{ number: 31, head: { sha: head }, base: { sha: base } }];
   assert.equal(d.go().state, 'OFFEN_ANGEFRAGT');
 });
+// The three maintenance PRs that exercised the old overbroad detection.
+function maintenance(branch = 'feature/example', body = 'Test') {
+  const d = fixture();
+  d.pr.user = owner;
+  d.pr.title = 'Wartung';
+  d.pr.head.ref = d.run.head_branch = branch;
+  d.pr.body = body;
+  d.env.QA04_MODE = 'manual';
+  return d;
+}
+for (const branch of ['qa03/publish-diagnostics', 'qa05/ready-and-ci-retry', 'qa08/automation-events', 'qa04/explicit-order-binding']) {
+  test('ordinary maintenance PR can mention QA02: ' + branch, () => {
+    const d = maintenance(branch, 'Expliziter App-Pilot mit genau einem QA02-Issue. QA02-Freigabe unverändert.');
+    const report = handoff(d.env, d.event, d.request);
+    assert.equal(report.state, 'MANUELL');
+    assert.equal(report.order, null);
+    assert.equal(d.writes.length, 0);
+    d.changed = true;
+    assert.equal(handoff(d.env, d.event, d.request).state, 'MANUELLE_SPERRE');
+    assert.equal(d.writes.length, 0);
+  });
+}
+test('owner PR with explicit valid order remains bound to its approval', () => {
+  const d = maintenance();
+  const order = checkOrder(12, d.request);
+  d.pr.body = 'Refs #12\nQA02 ' + order.digest;
+  assert.deepEqual(handoff(d.env, d.event, d.request).order, order);
+  d.approvals.length = 0;
+  assert.throws(() => handoff(d.env, d.event, d.request), /QA02/);
+  assert.equal(d.writes.length, 0);
+});
+for (const [label, change] of Object.entries({
+  refOnly: d => { d.pr.body = 'Refs #12'; },
+  digestOnly: d => { d.pr.body = 'QA02 ' + checkOrder(12, d.request).digest; },
+  malformedRef: d => { d.pr.body = 'Refs #12 (text)'; },
+  malformedChecksum: d => { d.pr.body = 'QA02-Prüfsumme: falsch'; },
+  bulletRef: d => { d.pr.body = '- Refs #12'; },
+  orderTitle: d => { d.pr.title = 'M1 · Auftrag #12'; },
+  orderBranch: d => { d.pr.head.ref = d.run.head_branch = 'qa03/issue-12'; },
+  malformedOrderBranch: d => {
+    d.pr.head.ref = d.run.head_branch = 'qa03/issue-invalid';
+    d.pr.body = 'Refs #12\nQA02 ' + checkOrder(12, d.request).digest;
+  },
+  wrongBotBranch: d => { d.pr.user = fixture().pr.user; }
+})) {
+  test('incomplete or malformed binding still rejected: ' + label, () => {
+    const d = maintenance();
+    change(d);
+    assert.throws(() => binding(d.pr, d.request, undefined, d.env), /QA02/);
+    assert.equal(d.writes.length, 0);
+  });
+}
 for (const [label, change] of Object.entries({
   cancelled: d => { d.run.conclusion = 'cancelled'; },
   missing: d => { d.jobs.pop(); },
