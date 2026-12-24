@@ -68,7 +68,10 @@ function revision(ctx, get) {
   const latest = runs.filter(r => r.head_branch === branch).sort((a,b) => b.id - a.id)[0];
   const attempts = get('git/matching-refs/tags/qa05/pr-' + pr + '/').map(t => t.object.sha);
   guard(attempts.every(id => sha.test(id)), 'Budget unklar');
-  return { ...ctx, branch, head, ci: latest?.id ?? null, attempts, saved: 'PR-Commit gesichert' };
+  guard(!latest || (Number.isSafeInteger(latest.run_attempt) && latest.run_attempt > 0),
+    'CI-Versuch unklar');
+  return { ...ctx, branch, head, ci: latest?.id ?? null, ciAttempt: latest?.run_attempt ?? null,
+    attempts, saved: 'PR-Commit gesichert' };
 }
 
 function writeTag(get, tag, data) {
@@ -141,7 +144,7 @@ export function inspect(env, event, io, reserved = false, now = Date.now(), expe
   guard(Number.isSafeInteger(p.ci) && p.ci > 0, 'CI fehlt');
   const pull = get('pulls/' + p.pr);
   const run = get('actions/runs/' + p.ci);
-  guard(run.id === p.ci && run.workflow_id === get('actions/workflows/ci.yml').id &&
+  guard(run.id === p.ci && run.run_attempt === p.ciAttempt && run.workflow_id === get('actions/workflows/ci.yml').id &&
     pull.head.sha === p.head && pull.base.sha === p.base && pull.state === 'open' &&
     binding(pull, get, p.pause)?.number === p.number, 'Prüfstand geändert');
   const review = evidence(p.pr, p.head, p.base, list(get, 'pulls/' + p.pr + '/reviews'),
