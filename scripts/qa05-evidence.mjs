@@ -30,8 +30,14 @@ export function assertion(step, raw) {
   return { step, file, title: title.trim() };
 }
 
+function currentAttempt(run, jobs) {
+  guard(jobs.length === 3 && jobs.every(j => j.run_id === run.id && j.run_attempt === run.run_attempt),
+    'Gemischte oder fehlende CI-Versuchsnachweise');
+  return jobs;
+}
+
 function failedTest(run, pr, io) {
-  const jobs = checkedJobs(run, pr, io.get, 'failure');
+  const jobs = currentAttempt(run, checkedJobs(run, pr, io.get, 'failure'));
   const [ci, e2e, report] = ['CI', 'E2E', 'QA01'].map(name => jobs.find(j => j.name === name));
   const failed = ci?.conclusion === 'failure' ? ci : e2e;
   const failures = j => j.steps.filter(s => s.conclusion === 'failure').map(s => s.name);
@@ -82,7 +88,8 @@ export function evidence(source, pr, io) {
   const run = get('actions/runs/' + source.id);
   const repo = pr.base.repo.full_name;
   guard(run.id === source.id && run.event === source.event && run.head_sha === source.head_sha &&
-    run.display_title === source.display_title && run.run_attempt === 1 && source.run_attempt === 1 &&
+    run.display_title === source.display_title && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0 &&
+    run.run_attempt === source.run_attempt && (!signal || run.run_attempt === 1) &&
     run.status === 'completed' && run.conclusion === source.conclusion &&
     run.repository.full_name === repo && run.head_repository.full_name === repo, 'Falscher Auslöser');
   let ci = run, review;
@@ -97,11 +104,11 @@ export function evidence(source, pr, io) {
     ci = get('actions/runs/' + latest.id);
     guard(ci.id === latest.id && ci.conclusion === 'success', 'Grüne CI fehlt');
   }
-  guard(ci.event === 'pull_request' && ci.workflow_id === get(workflow).id && ci.run_attempt === 1,
-    'Unbekannte oder wiederholte CI');
-  if (ci.conclusion === 'failure') return { ci: ci.id, test: failedTest(ci, pr, io) };
-  checkCI(ci, pr, get);
+  guard(ci.event === 'pull_request' && ci.workflow_id === get(workflow).id &&
+    Number.isSafeInteger(ci.run_attempt) && ci.run_attempt > 0, 'Unbekannte CI');
+  if (ci.conclusion === 'failure') return { ci: ci.id, attempt: ci.run_attempt, test: failedTest(ci, pr, io) };
+  currentAttempt(ci, checkCI(ci, pr, get));
   const notes = findings(pr, io);
   guard(!signal || notes.some(n => n.review === review), 'Review veraltet oder erledigt');
-  return notes.length ? { ci: ci.id, notes } : null;
+  return notes.length ? { ci: ci.id, attempt: ci.run_attempt, notes } : null;
 }

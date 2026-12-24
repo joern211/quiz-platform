@@ -13,12 +13,14 @@ permissions:
 env:
   QA03_MODE: ${{ vars.QA03_MODE }}
   QA05_MODE: ${{ vars.QA05_MODE }}
+  QA05_SCOPE: ${{ vars.QA05_SCOPE }}
   QA05_PR: ${{ vars.QA05_PR }}
   QA05_PILOT: ${{ vars.QA05_PILOT }}
 
 concurrency:
   group: >-
-    qa05-${{ (startsWith(github.event.workflow_run.display_title, format('QA05 review {0} ', vars.QA05_PR)) ||
+    qa05-${{ (vars.QA05_SCOPE == 'approved-qa02' && startsWith(github.event.workflow_run.head_branch, 'qa03/issue-') &&
+    'approved-qa02') || (startsWith(github.event.workflow_run.display_title, format('QA05 review {0} ', vars.QA05_PR)) ||
     startsWith(github.event.workflow_run.display_title, format('CI PR {0} ', vars.QA05_PR))) &&
     vars.QA05_PR || github.run_id }}
   cancel-in-progress: false
@@ -28,13 +30,18 @@ jobs:
     if: >-
       github.repository == 'joern211/quiz-platform' && github.ref == 'refs/heads/main' &&
       github.run_attempt == '1' && vars.QA05_MODE == 'subscription-only' &&
-      vars.QA03_MODE == 'subscription-only' && vars.QA05_PR != '' && vars.QA05_PILOT != '' &&
+      vars.QA03_MODE == 'subscription-only' &&
+      ((vars.QA05_SCOPE == 'approved-qa02' && vars.QA05_PR == '' && vars.QA05_PILOT == '' &&
+        startsWith(github.event.workflow_run.head_branch, 'qa03/issue-')) ||
+       (vars.QA05_SCOPE == '' && vars.QA05_PR != '' && vars.QA05_PILOT != '')) &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       ((github.event.workflow_run.event == 'pull_request' &&
-        startsWith(github.event.workflow_run.display_title, format('CI PR {0} ', vars.QA05_PR)) &&
+        (vars.QA05_SCOPE == 'approved-qa02' ||
+         startsWith(github.event.workflow_run.display_title, format('CI PR {0} ', vars.QA05_PR))) &&
         contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion)) ||
        (github.event.workflow_run.event == 'pull_request_review' &&
-        startsWith(github.event.workflow_run.display_title, format('QA05 review {0} ', vars.QA05_PR)) &&
+        (vars.QA05_SCOPE == 'approved-qa02' ||
+         startsWith(github.event.workflow_run.display_title, format('QA05 review {0} ', vars.QA05_PR))) &&
         github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 6

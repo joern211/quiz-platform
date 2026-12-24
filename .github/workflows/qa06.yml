@@ -12,6 +12,7 @@ permissions:
 env:
   QA03_MODE: ${{ vars.QA03_MODE }}
   QA05_MODE: ${{ vars.QA05_MODE }}
+  QA05_SCOPE: ${{ vars.QA05_SCOPE }}
   QA05_PR: ${{ vars.QA05_PR }}
   QA05_PILOT: ${{ vars.QA05_PILOT }}
   QA06_ISSUE: ${{ vars.QA06_ISSUE }}

@@ -7,10 +7,11 @@ permissions: {}
 jobs:
   signal:
     if: >-
-      vars.QA05_MODE == 'subscription-only' && vars.QA05_PR != '' &&
+      vars.QA05_MODE == 'subscription-only' &&
       github.repository == 'joern211/quiz-platform' && github.run_attempt == '1' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.number == vars.QA05_PR && github.event.pull_request.draft &&
+      ((vars.QA05_SCOPE == 'approved-qa02' && vars.QA05_PR == '' && vars.QA05_PILOT == '') ||
+       (vars.QA05_SCOPE == '' && vars.QA05_PILOT != '' && github.event.pull_request.number == vars.QA05_PR)) &&
       startsWith(github.event.pull_request.head.ref, 'qa03/issue-') &&
       github.event.review.user.id == 199175422 && github.event.review.commit_id == github.event.pull_request.head.sha
     runs-on: ubuntu-latest

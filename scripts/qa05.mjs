@@ -49,8 +49,12 @@ function snapshot(pr, get) {
 
 export function inspect(env, event, io, reserved = false, resume) {
   const { get } = io;
-  const number = Number(env.QA05_PR);
   const source = resume ? get('actions/runs/' + resume.ci) : event.workflow_run;
+  // Repository-wide mode is explicit and mutually exclusive with the single-PR pilot.
+  const queue = env.QA05_SCOPE === 'approved-qa02' && !env.QA05_PR && !env.QA05_PILOT;
+  guard(queue || (!env.QA05_SCOPE && env.QA05_PR && env.QA05_PILOT), 'QA05-Modus nicht eindeutig');
+  const match = /^(?:CI PR|QA05 review) ([1-9]\d*) [a-f0-9]{40} (?:[a-f0-9]{40}|[1-9]\d*)$/.exec(source.display_title);
+  const number = queue ? Number(match?.[1]) : Number(env.QA05_PR);
   guard(resume ? env.GITHUB_EVENT_NAME === 'issue_comment' && event.action === 'created' &&
     env.GITHUB_ACTOR_ID === '330038437' && env.QA06_MODE === 'subscription-only' &&
     event.comment.body === '/qa06 bereit ' + resume.pause && resume.pr === number &&
@@ -65,10 +69,10 @@ export function inspect(env, event, io, reserved = false, resume) {
   'Kein Pilot oder unerlaubter Auslöser');
   const pr = get('pulls/' + number);
   const branch = pr.head.ref, head = pr.head.sha, base = pr.base.sha;
-  guard(pr.number === number && ownBot(pr) && pr.draft === true && pr.merged === false && pr.state === 'open' &&
+  guard(pr.number === number && ownBot(pr) && typeof pr.draft === 'boolean' && pr.merged === false && pr.state === 'open' &&
     pr.base.ref === 'main' && pr.base.repo.full_name === repo && pr.head.repo.full_name === repo &&
     /^qa03\/issue-[1-9]\d*$/.test(branch) && sha.test(head) && sha.test(base) && base === env.GITHUB_SHA,
-  'Kein passender QA03-Draft');
+  'Kein passender QA03-PR');
   const prior = history(number, get);
   const current = reserved ? prior.pop() : null;
   guard(prior.length < 2 && !prior.some(t => t.head === head), 'Versuch bereits verbraucht');
@@ -86,7 +90,7 @@ export function inspect(env, event, io, reserved = false, resume) {
   const order = binding(pr, get, resume?.pause);
   const issue = get('issues/' + order.number);
   guard(hash([repo, order.number, issue.title, issue.body]) === order.digest &&
-    env.QA05_PILOT === (previous?.head ?? head) + '/' + order.approvalId, 'Pilotfreigabe passt nicht');
+    (queue || env.QA05_PILOT === (previous?.head ?? head) + '/' + order.approvalId), 'Pilotfreigabe passt nicht');
   const commit = get('git/commits/' + head);
   const initial = pr.title + '\n\nRefs #' + order.number + '\nQA02 ' + order.digest;
   guard(commit.sha === head && commit.parents.length === 1 && commit.parents[0].sha === (previous?.head ?? base) &&
@@ -94,7 +98,7 @@ export function inspect(env, event, io, reserved = false, resume) {
       previous.approval === order.approvalId && commit.message.startsWith(headline(previous) + '\n\nQA05 run ' + previous.run + '\n') :
       commit.message.trimEnd() === initial), 'Parallele Änderung oder unbestätigter Vorgänger');
   const mark = { number, branch, head, base, slot: prior.length + 1, run: env.GITHUB_RUN_ID,
-    approval: order.approvalId, digest: order.digest, ci: proof.ci,
+    approval: order.approvalId, digest: order.digest, ci: proof.ci, ciAttempt: proof.attempt,
     cause: proof.test ? proof.test.step + ' ' + proof.test.file : 'Codex ' + proof.notes.map(n => n.id).join(','),
     keys, proof: hash(proof) };
   if (reserved) guard(hash(current) === hash(mark), 'Versuch oder Befund inzwischen geändert');

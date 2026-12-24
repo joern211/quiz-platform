@@ -8,7 +8,7 @@ const path = 'apps/web/src/app.ts';
 const log = '##[group]Run pnpm --filter @quiz/web test\n##[endgroup]\n FAIL  src/app.test.ts > rejects invalid input\nAssertionError: expected 1 to be 0\n Tests  1 failed | 10 passed';
 function setup(review = false) {
   const d = fixture();
-  d.jobs.forEach((j, i) => Object.assign(j, { id: 21 + i, run_id: 30 }));
+  d.jobs.forEach((j, i) => Object.assign(j, { id: 21 + i, run_id: 30, run_attempt: 1 }));
   d.jobs[0].steps.unshift({ name: 'Server tests', conclusion: 'success' });
   d.jobs[2].steps.push({ name: 'Run actions/upload-artifact@v4', conclusion: 'success' });
   d.thread = { isResolved: false, isOutdated: false, comments: { nodes: [{ fullDatabaseId: '72' }] } };
