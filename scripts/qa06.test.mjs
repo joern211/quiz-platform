@@ -194,3 +194,19 @@ for (const [label, change] of Object.entries({
   assert.throws(live.check);
   assert.equal(live.writes.length, 0);
 });
+
+test('PR 54: renewed QA02 approval cannot release a QA06 pause or restart QA05', () => {
+  const d = setup('QA05');
+  d.approvals.push(comment(103, d.approvals[0].body, after));
+  d.env.QA05_PILOT = head + '/103';
+  d.env.GITHUB_EVENT_NAME = 'workflow_run';
+  const order = checkOrder(12, d.io.get);
+  assert.equal(order.approvalId, 103);
+  assert.equal(order.hold, 101);
+  assert.throws(d.claim, /QA02/);
+  assert.equal(d.refs.length, 0);
+  d.approvals.push(comment(104, '/qa06 ende 100', after));
+  assert.equal(checkOrder(12, d.io.get).hold, 101);
+  d.approvals.push(comment(105, '/qa06 ende 101', after));
+  assert.equal(checkOrder(12, d.io.get).hold, undefined);
+});
