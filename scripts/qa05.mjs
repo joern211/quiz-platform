@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { validateFiles } from './qa03.mjs';
-import { binding, ownBot, list } from './qa04.mjs';
+import { binding, qa03Author, list } from './qa04.mjs';
 import { guard, evidence } from './qa05-evidence.mjs';
+import { appScope, authorizePublication, appBot, requireMainRules } from './qa08-auth.mjs';
 
 const repo = 'joern211/quiz-platform';
 const sha = /^[a-f0-9]{40}$/;
@@ -69,7 +70,7 @@ export function inspect(env, event, io, reserved = false, resume) {
   'Kein Pilot oder unerlaubter Auslöser');
   const pr = get('pulls/' + number);
   const branch = pr.head.ref, head = pr.head.sha, base = pr.base.sha;
-  guard(pr.number === number && ownBot(pr) && typeof pr.draft === 'boolean' && pr.merged === false && pr.state === 'open' &&
+  guard(pr.number === number && qa03Author(pr, env) && typeof pr.draft === 'boolean' && pr.merged === false && pr.state === 'open' &&
     pr.base.ref === 'main' && pr.base.repo.full_name === repo && pr.head.repo.full_name === repo &&
     /^qa03\/issue-[1-9]\d*$/.test(branch) && sha.test(head) && sha.test(base) && base === env.GITHUB_SHA,
   'Kein passender QA03-PR');
@@ -87,7 +88,10 @@ export function inspect(env, event, io, reserved = false, resume) {
   const keys = proof.test ? [hash(proof.test)] :
     proof.notes.map(n => hash([n.path, n.body.replace(/\s+/g, ' ').toLowerCase()]));
   guard(!previous || !keys.some(k => previous.keys.includes(k)), 'Identischer Fehler');
-  const order = binding(pr, get, resume?.pause);
+  const order = binding(pr, get, resume?.pause, env);
+  const app = appScope(env, order.number);
+  guard(!appBot(pr, env) || app, 'QA08-App-Auftrag ohne aktiven Veröffentlichungspfad');
+  if (app) requireMainRules(get('rules/branches/main'));
   const issue = get('issues/' + order.number);
   guard(hash([repo, order.number, issue.title, issue.body]) === order.digest &&
     (queue || env.QA05_PILOT === (previous?.head ?? head) + '/' + order.approvalId), 'Pilotfreigabe passt nicht');
@@ -123,10 +127,12 @@ export function claim(env, event, io, resume) {
 
 const mutation = 'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}';
 
-export function publish(env, event, io, output, resume) {
+export function publish(env, event, io, output, resume, lookupApp) {
   const files = validateFiles(output.files);
   const ctx = inspect(env, event, io, true, resume);
   const m = ctx.mark;
+  authorizePublication(env, Number(m.branch.slice('qa03/issue-'.length)), lookupApp,
+    () => io.get('rules/branches/main'));
   guard(output.head === m.head && files.every(f => ctx.allowed.includes(f.path) && f.content.trim() &&
     f.content.trim() !== ctx.files.find(x => x.path === f.path).content.trim()), 'Kein Fortschritt oder falscher Pfad');
   const input = {

@@ -9,6 +9,12 @@ permissions:
   pull-requests: read
 
 env:
+  QA04_MODE: ${{ vars.QA04_MODE }}
+  QA08_MODE: ${{ vars.QA08_MODE }}
+  QA08_ISSUE: ${{ vars.QA08_ISSUE }}
+  QA08_APP_SLUG: ${{ vars.QA08_APP_SLUG }}
+  QA08_APP_BOT_ID: ${{ vars.QA08_APP_BOT_ID }}
+  QA08_APP_CLIENT_ID: ${{ vars.QA08_APP_CLIENT_ID }}
   QA03_MODE: ${{ vars.QA03_MODE }}
 
 jobs:
@@ -62,7 +68,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir "$RUNNER_TEMP/qa03-check"
-          cp scripts/qa0{2,3}.mjs "$RUNNER_TEMP/qa03-check/"
+          cp scripts/qa0{2,3,8-auth}.mjs "$RUNNER_TEMP/qa03-check/"
           node scripts/qa03.mjs start
       - name: Claude Code mit Abo und lesendem GitHub-Zugriff
         id: claude
@@ -101,6 +107,7 @@ jobs:
   publish:
     needs: implement
     if: github.run_attempt == '1'
+    environment: qa08-publish
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -119,7 +126,20 @@ jobs:
         with:
           name: qa03-${{ github.run_id }}
           path: ${{ runner.temp }}/qa03-download
+      - name: Kurzlebigen App-Token für Veröffentlichung ausstellen
+        if: vars.QA08_MODE == 'app-pilot' || vars.QA08_MODE == 'app'
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.QA08_APP_CLIENT_ID }}
+          private-key: ${{ secrets.QA08_APP_PRIVATE_KEY }}
+          owner: joern211
+          repositories: quiz-platform
+          permission-contents: write
+          permission-issues: read
+          permission-pull-requests: write
       - name: Freigabe, Daten und Branch prüfen und Draft anlegen
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ vars.QA08_MODE == '' && github.token || steps.app-token.outputs.token }}
+          QA08_ACTUAL_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: node scripts/qa03.mjs publish

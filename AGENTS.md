@@ -29,3 +29,6 @@ Bei einem Limit docs/qa06.md beachten. Ein hold im QA02-Ergebnis sperrt regulär
 
 ## QA07
 Vor einer Aktivierung docs/qa07.md lesen. Nur den ausdrücklich freigegebenen Pilot-PR verwenden. Eine Prüfempfehlung gilt ausschließlich für die angegebenen Revisionen. Offene Nachweise, Änderungen, Sperren und unklare Zustellungen manuell abgleichen. Keine QA07-Marke löschen, keine Benachrichtigung wiederholen. Die Entscheidung über den Merge bleibt bei Jörn.
+
+## QA08
+Vor App-Aktivierung docs/qa08.md lesen. Nur vertrauenswürdige Publish-/Ready-Jobs auf main mit der explizit konfigurierten App-Identität und geschütztem Environment; keine App-Schlüssel im Modellschritt oder in Dateien. Aktiven main-Ruleset und QA02-Freigabe vor Veröffentlichung prüfen. Nur genau einen nativen Review-Auslöser verwenden. Ready-Reservierung niemals löschen oder wiederholen. Kein automatischer Merge.

@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync, lstatSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { api, checkOrder } from './qa02.mjs';
+import { appScope, authorizePublication, requireMainRules } from './qa08-auth.mjs';
 
 const repo = 'joern211/quiz-platform';
 const owner = 330038437;
@@ -33,6 +34,7 @@ export function verify(env, event, request = api) {
     current.command === comment.body && issue.title.startsWith('[QA02/' + current.paket + '] '),
   'Keine aktuelle Freigabe für dieses Ereignis');
   ensure(request('git/ref/heads/main').object.sha === env.GITHUB_SHA, 'main hat sich geändert');
+  if (appScope(env, issue.number)) requireMainRules(request('rules/branches/main'));
   return { number: issue.number, base: env.GITHUB_SHA, digest: current.digest, paket: current.paket,
     approval: comment.id, branch: 'qa03/issue-' + issue.number };
 }
@@ -121,7 +123,7 @@ export function publishDiagnostic(error) {
   return lines.join('\n');
 }
 
-export function publish(ctx, data, recheck, request = api) {
+export function publish(ctx, data, recheck, request = api, expectedApp = null) {
   let step = 'Ergebnis prüfen', saved = null;
   try {
     ensure(data.digest === ctx.digest && data.approval === ctx.approval && data.base === ctx.base,
@@ -159,7 +161,9 @@ export function publish(ctx, data, recheck, request = api) {
     const pr = request('pulls', { title, head: ctx.branch, base: 'main', draft: true,
       body: message + '\n\nClaude-Entwurf. Tests, QA01-Bericht und fachliche Abnahme prüfen. Kein automatischer Merge.' });
     step = 'Draft-PR bestätigen';
-    ensure(pr.draft === true && pr.head.sha === commit.sha && Number.isSafeInteger(pr.number), 'PR nicht bestätigt');
+    ensure(pr.draft === true && pr.head.sha === commit.sha && Number.isSafeInteger(pr.number) &&
+      (!expectedApp || (pr.user?.id === expectedApp.id && pr.user.login === expectedApp.login && pr.user.type === 'Bot')),
+      'PR oder App-Identität nicht bestätigt');
     return pr.number;
   } catch (error) {
     throw new PublishFailure(step, ctx, saved, error);
@@ -191,7 +195,8 @@ function main() {
   } else if (stage === 'publish') {
     const stat = lstatSync(file);
     ensure(stat.isFile() && stat.size < maxBytes + 1024, 'Ungültiges Ergebnis');
-    const number = publish(ctx, JSON.parse(readFileSync(file, 'utf8')), check);
+    const app = authorizePublication(env, ctx.number);
+    const number = publish(ctx, JSON.parse(readFileSync(file, 'utf8')), check, api, app);
     appendFileSync(env.GITHUB_STEP_SUMMARY, 'Draft-PR [#' + number + '](https://github.com/' + repo + '/pull/' + number + ')\n');
   } else throw Error('Unbekannter Schritt');
 }

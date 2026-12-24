@@ -6,6 +6,7 @@ import * as review from './qa04.mjs';
 import * as correction from './qa05.mjs';
 import { io, stage, collect } from './qa05-run.mjs';
 import { guard } from './qa05-evidence.mjs';
+import { authorizePublication } from './qa08-auth.mjs';
 import { inspect, record, reserve } from './qa06.mjs';
 
 export function describePause(p) {
@@ -61,7 +62,8 @@ function main(env, command) {
   guard(stat.isFile() && stat.size <= 1048576, 'Ungültiges Ergebnis');
   const data = JSON.parse(readFileSync(file, 'utf8'));
   const saved = fix ? correction.publish(env, event, io, data, p) :
-    draft.publish(p, data, expected => inspect(env, event, io, true, Date.now(), expected).p, io.get);
+    draft.publish(p, data, expected => inspect(env, event, io, true, Date.now(), expected).p, io.get,
+      authorizePublication(env, p.number));
   summary('Gesichert · ' + (fix ? 'Commit ' : 'Draft #') + saved +
     '. Stand prüfen, QA06-Sperre ausdrücklich beenden und neue PR-CI, QA01 und QA04 abgleichen.');
 }
