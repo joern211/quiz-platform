@@ -7,7 +7,7 @@ import { pilot, setup, path, log } from './qa05.fixture.mjs';
 import { head, other, codex } from './qa04.fixture.mjs';
 import { assertion } from './qa05-evidence.mjs';
 test('only test identity leaves the log parser', () => {
-  assert.deepEqual(setup().read(), { ci: 30, test: { step: 'Web tests', file: 'src/app.test.ts', title: 'rejects invalid input' } });
+  assert.deepEqual(setup().read(), { ci: 30, attempt: 1, test: { step: 'Web tests', file: 'src/app.test.ts', title: 'rejects invalid input' } });
   assert.equal(assertion('Server tests', log.replace('/web', '/server')).file, 'src/app.test.ts');
   assert.equal(assertion('Run Chromium E2E suite',
     '##[group]Run pnpm exec playwright test \\\n1) [chromium] › apps/web/e2e/login.spec.ts:1:2 › login\nError: expect(received)\n1 failed\n').title, 'login');
@@ -42,7 +42,9 @@ for (const [label, change] of Object.entries({
   build: d => { d.jobs[0].steps[1].name = 'Build'; },
   cancelled: d => { d.jobs[1].conclusion = 'cancelled'; },
   missingReport: d => { d.jobs[2].steps.pop(); },
-  retry: d => { d.event.workflow_run.run_attempt = d.run.run_attempt = 2; },
+  mixedAttempt: d => { d.event.workflow_run.run_attempt = d.run.run_attempt = 2; },
+  staleEvent: d => { d.run.run_attempt = 2; d.jobs.forEach(j => { j.run_attempt = 2; }); },
+  invalidAttempt: d => { d.event.workflow_run.run_attempt = d.run.run_attempt = 0; },
   newer: d => { d.runs.push({ ...d.run, id: 31 }); },
   changedWorkflow: d => { d.changed = true; },
   stale: d => { d.pr.base.sha = other; },
@@ -61,6 +63,62 @@ for (const review of [true, false]) test('same draft, one claim, one atomic corr
   assert.throws(d.publish);
   assert.throws(d.claim);
   assert.equal(d.writes.length, 1);
+});
+test('approved Ready PR with a fully verified second CI attempt can correct an actual Codex finding', () => {
+  const d = pilot(true);
+  d.pr.draft = false;
+  d.run.run_attempt = 2;
+  d.jobs.forEach(j => { j.run_attempt = 2; });
+  assert.equal(d.claim().ciAttempt, 2);
+  assert.equal(d.publish(), other);
+});
+test('second complete CI attempt may correct an assertion; stale attempts cannot publish', () => {
+  const d = pilot();
+  d.event.workflow_run.run_attempt = d.run.run_attempt = 2;
+  d.jobs.forEach(j => { j.run_attempt = 2; });
+  assert.equal(d.claim().ciAttempt, 2);
+  d.event.workflow_run.run_attempt = d.run.run_attempt = 3;
+  d.jobs.forEach(j => { j.run_attempt = 3; });
+  assert.throws(d.publish);
+  assert.equal(d.writes.length, 0);
+});
+test('re-run review signal remains prohibited', () => {
+  const d = setup(true);
+  d.event.workflow_run.run_attempt = d.signal.run_attempt = 2;
+  assert.throws(d.read);
+});
+function approvedQueue(d) {
+  d.env.QA05_SCOPE = 'approved-qa02';
+  delete d.env.QA05_PR;
+  delete d.env.QA05_PILOT;
+  return d;
+}
+for (const review of [true, false]) test('explicit approved-order mode binds current PR to its existing authorization - ' + review, () => {
+  const d = approvedQueue(pilot(review));
+  d.pr.draft = false;
+  assert.equal(d.claim().number, d.pr.number);
+  assert.equal(d.publish(), other);
+});
+for (const [label, change] of Object.entries({
+  ambiguous: d => { d.env.QA05_PR = '31'; },
+  unknownScope: d => { d.env.QA05_SCOPE = 'all'; },
+  noApproval: d => { d.approvals.length = 0; },
+  reapproval: d => { d.approvals[0].id++; },
+  invalidTitle: d => { d.event.workflow_run.display_title = 'CI'; },
+  foreignAuthor: d => { d.pr.user = { id: 1, type: 'User' }; },
+  differentParent: d => { d.commit.parents[0].sha = other; },
+})) test('approved-order mode fails closed - ' + label, () => {
+  const d = approvedQueue(pilot());
+  if (label === 'reapproval') {
+    d.claim();
+    change(d);
+    assert.throws(d.publish);
+    assert.equal(d.writes.length, 0);
+  } else {
+    change(d);
+    assert.throws(d.claim);
+    assert.equal(d.refs.length, 0);
+  }
 });
 test('simultaneous deliveries cannot both reserve a slot', () => {
   const d = pilot();
@@ -108,7 +166,7 @@ for (const [label, change] of Object.entries({
   main: d => { d.main = other; },
   unexpectedCommit: d => { d.commit.parents[0].sha = other; },
   foreign: d => { d.pr.head.repo = { full_name: 'other/repo' }; },
-  ready: d => { d.pr.draft = false; },
+  invalidDraft: d => { delete d.pr.draft; },
   symlink: d => { d.mode = '120000'; },
   testFile: d => { d.file = 'apps/web/src/app.test.ts'; },
   workflow: d => { d.file = '.github/workflows/ci.yml'; },

@@ -22,7 +22,7 @@ Bei automatischer Umsetzung nach docs/qa03.md übernimmt der Workflow die QA02-A
 Für QA02-Aufträge in der PR-Beschreibung je eine eigene Zeile mit `Refs #NUMMER` und `QA02 PRÜFSUMME` eintragen. Platzhalter durch die tatsächlichen Werte ersetzen. Vor einer Codex-Anfrage docs/qa04.md beachten. Nur einen Auslöser nutzen. Vorhandene Anfragen nicht wiederholen. Die aktuelle Commit-ID, die Review-Links und die offenen Befunde über QA01 abgleichen. Eine Anfrage oder ein erfolgreicher Job ist keine fachliche Freigabe.
 
 ## QA05
-Vor Korrekturen am QA03-Draft docs/qa05.md lesen. Nur einen Schreiber zulassen. Reservierungen unter qa05/pr-N/ auch nach Abbruch mitzählen. Keine Tags ändern oder löschen. Bei unverändertem Fehler, fehlenden Nachweisen oder verbrauchtem Budget manuell übernehmen. Nach jedem Commit neue PR-CI, QA01 und QA04 prüfen.
+Vor Korrekturen am QA03-PR docs/qa05.md lesen. Nur einen Schreiber zulassen. Reservierungen unter qa05/pr-N/ auch nach Abbruch mitzählen. Keine Tags ändern oder löschen. Bei unverändertem Fehler, fehlenden Nachweisen oder verbrauchtem Budget manuell übernehmen. Nach jedem Commit neue PR-CI, QA01 und QA04 prüfen.
 
 ## QA06
 Bei einem Limit docs/qa06.md beachten. Ein hold im QA02-Ergebnis sperrt reguläre Arbeit trotz bestehender Freigabe. QA01, Auftrag, Pausen-ID, Verfügbarkeit und Remote-Stand abgleichen. Nur Jörn bestätigt die Verfügbarkeit oder beendet eine Pause. Niemals einen Reset schätzen, einen verbrauchten Versuch wiederholen oder QA06-Tags löschen.

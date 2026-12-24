@@ -103,6 +103,32 @@ for (const review of [true, false]) test('QA05 reuses evidence and original budg
   assert.throws(d.reserve);
   assert.equal(d.writes.length, 1);
 });
+test('QA06 binds the actual CI attempt and refuses a rerun while paused or reserved', () => {
+  for (const step of ['QA04', 'QA05']) {
+    const d = setup(step);
+    assert.equal(d.pause().ciAttempt, 1);
+    d.ready();
+    d.run.run_attempt = 2;
+    d.jobs.forEach(j => { j.run_attempt = 2; });
+    assert.throws(d.reserve, /CI oder Budget geändert/);
+    const e = setup(step);
+    e.pause();
+    e.ready();
+    e.reserve();
+    e.run.run_attempt = 2;
+    e.jobs.forEach(j => { j.run_attempt = 2; });
+    assert.throws(e.check, /CI oder Budget geändert/);
+  }
+});
+test('QA06 permits an unchanged fully checked second CI attempt', () => {
+  const d = setup('QA05');
+  d.run.run_attempt = 2;
+  d.jobs.forEach(j => { j.run_attempt = 2; });
+  assert.equal(d.pause().ciAttempt, 2);
+  d.ready();
+  d.reserve();
+  assert.equal(d.check().fix.mark.ciAttempt, 2);
+});
 test('QA05 consumed before pause cannot run again', () => {
   const d = setup('QA05');
   const hold = d.approvals.pop();
