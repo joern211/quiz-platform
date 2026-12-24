@@ -319,7 +319,7 @@ describe('PREPARE_GAME and CANCEL_PREPARATION', () => {
     const skipped = skip(start(e0('FLEXIBLE_ORDER')), 'g1');
     expectRefused(skipped, cmd(skipped, 'PREPARE_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
   });
-  it('CANCEL_PREPARATION resets the entry and stays in ACTIVE (INTERMISSION not reachable)', () => {
+  it('CANCEL_PREPARATION resets the entry and stays in ACTIVE while no game has been played', () => {
     const prepared = prepare(start(e0('FIXED_ORDER')), 'g1');
     const cancelled = cancel(prepared, 'g1');
     expect(states(cancelled)).toEqual(['g1:SCHEDULED', 'g2:SCHEDULED', 'g3:SCHEDULED']);
@@ -520,5 +520,414 @@ describe('JSON roundtrip and independent events', () => {
     ];
     steps.forEach((step, index) => { state = step(state); expect(state.eventStateVersion).toBe(index + 2); expect(parseEventSeriesState(state)).toEqual(state); });
     expect(ids(state)).toEqual(['a', 'c']);
+  });
+});
+
+// ── N12B3 ────────────────────────────────────────────────────
+
+const runFact = (roomId: string, runIndex: number, gameSlug: string, extra: Cmd = {}): Cmd => ({ roomId, runIndex, gameSlug, engineVersion: 1, ...extra });
+const resultFact = (roomId: string, runIndex: number, gameSlug: string, extra: Cmd = {}): Cmd => ({
+  ...runFact(roomId, runIndex, gameSlug), resultId: `r-${roomId}-${runIndex}`, resultRevision: 3, status: 'FINALIZED', aborted: false, integrity: 'VERIFIED', ...extra,
+});
+const bindRun = (state: EventSeriesState, eventGameId: string, roomId: string, runIndex: number, slug: string): EventSeriesState =>
+  applyEventSeriesCommand(state, cmd(state, 'BIND_RUN', { eventGameId, roomId, runIndex }), runFact(roomId, runIndex, slug));
+const closeGame = (state: EventSeriesState, eventGameId: string, outcome: unknown, fact: unknown): EventSeriesState =>
+  applyEventSeriesCommand(state, cmd(state, 'CLOSE_GAME', { eventGameId, outcome }), fact);
+/** prepare, bind and close one game as COMPLETED */
+const play = (state: EventSeriesState, eventGameId: string, roomId: string, runIndex: number, slug: string): EventSeriesState =>
+  closeGame(bindRun(prepare(state, eventGameId), eventGameId, roomId, runIndex, slug), eventGameId, 'COMPLETED', resultFact(roomId, runIndex, slug));
+/** a command refused together with its trusted fact: code is exact and the state is untouched */
+function expectRefusedWith(state: unknown, command: unknown, facts: unknown, code: string): void {
+  const before = JSON.stringify(state);
+  const factsBefore = JSON.stringify(facts);
+  expect(codeOf(() => applyEventSeriesCommand(state, command, facts))).toBe(code);
+  expect(JSON.stringify(state)).toBe(before);
+  expect(JSON.stringify(facts)).toBe(factsBefore);
+}
+const p1 = () => start(e0('FIXED_ORDER'));
+const p2 = () => play(p1(), 'g1', 'room-a', 1, 'wissensduell');
+const p3 = () => play(p2(), 'g2', 'room-a', 2, 'jeopardy');
+const gameOf = (state: EventSeriesState, id: string) => state.games.find(game => game.eventGameId === id);
+
+describe('BIND_RUN', () => {
+  it('binds a prepared entry, sets run and playOrder 1, keeps the phase ACTIVE and raises the version once', () => {
+    const prepared = prepare(p1(), 'g1');
+    const before = JSON.stringify(prepared);
+    const bound = bindRun(prepared, 'g1', 'room-a', 1, 'wissensduell');
+    expect(JSON.stringify(prepared)).toBe(before);
+    expect(gameOf(bound, 'g1')).toEqual({
+      eventGameId: 'g1', gameSlug: 'wissensduell', state: 'ACTIVE', playOrder: 1, run: { roomId: 'room-a', runIndex: 1, engineVersion: 1 }, outcome: null, result: null,
+    });
+    expect(bound.phase).toBe('ACTIVE');
+    expect(bound.eventStateVersion).toBe(7);
+    expect(bound.games.slice(1)).toEqual(prepared.games.slice(1));
+  });
+  it('takes the engine version from the trusted fact, not from the command', () => {
+    const prepared = prepare(p1(), 'g1');
+    const bound = applyEventSeriesCommand(prepared, cmd(prepared, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'wissensduell', { engineVersion: 7 }));
+    expect(gameOf(bound, 'g1')?.run?.engineVersion).toBe(7);
+  });
+  it('allows the same room again with a new run index and gives playOrder gaplessly', () => {
+    const state = p3();
+    expect(gameOf(state, 'g2')?.playOrder).toBe(2);
+    expect(gameOf(state, 'g2')?.run).toEqual({ roomId: 'room-a', runIndex: 2, engineVersion: 1 });
+  });
+  it('refuses entries that are not prepared (planned, running, closed, skipped) and unknown ids', () => {
+    const started = p1();
+    expectRefusedWith(started, cmd(started, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_GAME_LOCKED');
+    const bound = bindRun(prepare(started, 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    expectRefusedWith(bound, cmd(bound, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-b', runIndex: 1 }), runFact('room-b', 1, 'wissensduell'), 'EVENT_SERIES_GAME_LOCKED');
+    const closed = p2();
+    expectRefusedWith(closed, cmd(closed, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-b', runIndex: 1 }), runFact('room-b', 1, 'wissensduell'), 'EVENT_SERIES_GAME_LOCKED');
+    const skipped = skip(started, 'g1');
+    expectRefusedWith(skipped, cmd(skipped, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-b', runIndex: 1 }), runFact('room-b', 1, 'wissensduell'), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefusedWith(started, cmd(started, 'BIND_RUN', { eventGameId: 'zz', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_GAME_UNKNOWN');
+  });
+  it('refuses a fact for another room, run or slug (also a legacy or other canonical slug) as RUN_MISMATCH', () => {
+    const prepared = prepare(p1(), 'g1');
+    const command = cmd(prepared, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-a', runIndex: 1 });
+    for (const fact of [
+      runFact('room-b', 1, 'wissensduell'), runFact('room-a', 2, 'wissensduell'), runFact('room-a', 1, 'jeopardy'), runFact('room-a', 1, 'Wissensduell'),
+      runFact('room-a', 1, 'wissensduell ', {}), runFact('room-a', 1, ''),
+    ]) expectRefusedWith(prepared, command, fact, 'EVENT_SERIES_RUN_MISMATCH');
+    const wer = prepare(skip(p1(), 'g1'), 'g2');
+    expectRefusedWith(wer, cmd(wer, 'BIND_RUN', { eventGameId: 'g2', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'weristdas'), 'EVENT_SERIES_RUN_MISMATCH');
+  });
+  it('refuses a run pair that is already bound, also after the other entry was closed without a result', () => {
+    const afterFirst = p2();
+    const second = prepare(afterFirst, 'g2');
+    expectRefusedWith(second, cmd(second, 'BIND_RUN', { eventGameId: 'g2', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'jeopardy'), 'EVENT_SERIES_RUN_ALREADY_BOUND');
+    // Reusing the actual immutable fact must report the existing binding even for another slug.
+    expectRefusedWith(second, cmd(second, 'BIND_RUN', { eventGameId: 'g2', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_RUN_ALREADY_BOUND');
+    const noResult = closeGame(bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell'), 'g1', 'ABORTED_NO_RESULT', resultFact('room-a', 1, 'wissensduell', { aborted: true }));
+    const next = prepare(noResult, 'g2');
+    expectRefusedWith(next, cmd(next, 'BIND_RUN', { eventGameId: 'g2', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'jeopardy'), 'EVENT_SERIES_RUN_ALREADY_BOUND');
+  });
+  it('refuses a missing, malformed or surplus fact and client-side flags as COMMAND_INVALID', () => {
+    const prepared = prepare(p1(), 'g1');
+    const command = cmd(prepared, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-a', runIndex: 1 });
+    for (const fact of [
+      undefined, null, 'x', [], {}, runFact('room-a', 1, 'wissensduell', { extra: 1 }), runFact('room-a', 1, 'wissensduell', { engineVersion: 0 }),
+      runFact('room-a', 1, 'wissensduell', { engineVersion: '1' }), runFact('room-a', 0, 'wissensduell'), runFact('room-a', 1.5, 'wissensduell'),
+      runFact('a b', 1, 'wissensduell'), resultFact('room-a', 1, 'wissensduell'),
+    ]) expectRefusedWith(prepared, command, fact, 'EVENT_SERIES_COMMAND_INVALID');
+    for (const extra of [{ gameSlug: 'wissensduell' }, { status: 'FINALIZED' }, { aborted: false }, { engineVersion: 1 }, { run: { roomId: 'room-a', runIndex: 1 } }]) {
+      expectRefusedWith(prepared, { ...command, ...extra }, runFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_COMMAND_INVALID');
+    }
+    for (const patch of [{ roomId: undefined }, { runIndex: undefined }, { runIndex: 0 }, { runIndex: '1' }, { roomId: '' }]) {
+      expectRefusedWith(prepared, { ...command, ...patch }, runFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_COMMAND_INVALID');
+    }
+  });
+  it('checks scope and version before the fact', () => {
+    const prepared = prepare(p1(), 'g1');
+    const command = cmd(prepared, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-a', runIndex: 1 });
+    expectRefusedWith(prepared, { ...command, eventSeriesId: 'ev-2' }, null, 'EVENT_SERIES_SCOPE_MISMATCH');
+    expectRefusedWith(prepared, { ...command, expectedVersion: 5 }, null, 'EVENT_SERIES_VERSION_STALE');
+  });
+  it('refuses a command replayed after it was applied', () => {
+    const prepared = prepare(p1(), 'g1');
+    const command = cmd(prepared, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-a', runIndex: 1 });
+    const bound = applyEventSeriesCommand(prepared, command, runFact('room-a', 1, 'wissensduell'));
+    expectRefusedWith(bound, command, runFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_VERSION_STALE');
+  });
+  it('refuses a fact for commands that take none', () => {
+    const state = p1();
+    expectRefusedWith(state, cmd(state, 'PREPARE_GAME', { eventGameId: 'g1' }), runFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_COMMAND_INVALID');
+    expectRefusedWith(state, cmd(state, 'SKIP_GAME', { eventGameId: 'g1' }), null, 'EVENT_SERIES_COMMAND_INVALID');
+  });
+});
+
+describe('CLOSE_GAME', () => {
+  it('P2: COMPLETED pins the result, closes the entry, moves to INTERMISSION and raises the version to 8', () => {
+    const state = p2();
+    expect(state.eventStateVersion).toBe(8);
+    expect(state.phase).toBe('INTERMISSION');
+    expect(gameOf(state, 'g1')).toEqual({
+      eventGameId: 'g1', gameSlug: 'wissensduell', state: 'CLOSED', playOrder: 1, run: { roomId: 'room-a', runIndex: 1, engineVersion: 1 },
+      outcome: 'COMPLETED', result: { resultId: 'r-room-a-1', resultRevision: 3 },
+    });
+    expect(state.config).toEqual({ schemaVersion: 1, orderMode: 'FIXED_ORDER' });
+    expect(states(state)).toEqual(['g1:CLOSED', 'g2:SCHEDULED', 'g3:SCHEDULED']);
+  });
+  it('does not mutate the input state or the fact', () => {
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    const before = JSON.stringify(bound);
+    const fact = resultFact('room-a', 1, 'wissensduell');
+    const factBefore = JSON.stringify(fact);
+    const closed = closeGame(bound, 'g1', 'COMPLETED', fact);
+    expect(JSON.stringify(bound)).toBe(before);
+    expect(JSON.stringify(fact)).toBe(factBefore);
+    expect(closed.games).not.toBe(bound.games);
+  });
+  it('P3: a second game in the same room with a new run is closed with playOrder 2 and leaves g1 untouched', () => {
+    const afterFirst = p2();
+    const state = p3();
+    expect(state.eventStateVersion).toBe(11);
+    expect(state.phase).toBe('INTERMISSION');
+    expect(gameOf(state, 'g2')).toEqual({
+      eventGameId: 'g2', gameSlug: 'jeopardy', state: 'CLOSED', playOrder: 2, run: { roomId: 'room-a', runIndex: 2, engineVersion: 1 },
+      outcome: 'COMPLETED', result: { resultId: 'r-room-a-2', resultRevision: 3 },
+    });
+    expect(gameOf(state, 'g1')).toEqual(gameOf(afterFirst, 'g1'));
+  });
+  it('P9: an aborted run with a valid result is pinned under an explicit host outcome', () => {
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    const closed = closeGame(bound, 'g1', 'ABORTED_WITH_VALID_RESULT', resultFact('room-a', 1, 'wissensduell', { aborted: true, resultRevision: 5 }));
+    expect(gameOf(closed, 'g1')).toMatchObject({ state: 'CLOSED', outcome: 'ABORTED_WITH_VALID_RESULT', result: { resultId: 'r-room-a-1', resultRevision: 5 }, playOrder: 1 });
+    expect(closed.phase).toBe('INTERMISSION');
+  });
+  it('P10: an aborted run without a result keeps its run and has no result reference', () => {
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    const closed = closeGame(bound, 'g1', 'ABORTED_NO_RESULT', resultFact('room-a', 1, 'wissensduell', { aborted: true }));
+    expect(gameOf(closed, 'g1')).toEqual({
+      eventGameId: 'g1', gameSlug: 'wissensduell', state: 'CLOSED', playOrder: 1, run: { roomId: 'room-a', runIndex: 1, engineVersion: 1 },
+      outcome: 'ABORTED_NO_RESULT', result: null,
+    });
+    expect(closed.phase).toBe('INTERMISSION');
+    expect(parseEventSeriesState(clone(closed))).toEqual(closed);
+  });
+  it('refuses entries that are not running (closed again, prepared, planned) and unknown ids; a closed entry is not changed', () => {
+    const closed = p2();
+    expectRefusedWith(closed, cmd(closed, 'CLOSE_GAME', { eventGameId: 'g1', outcome: 'COMPLETED' }), resultFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_GAME_LOCKED');
+    const prepared = prepare(closed, 'g2');
+    expectRefusedWith(prepared, cmd(prepared, 'CLOSE_GAME', { eventGameId: 'g2', outcome: 'COMPLETED' }), resultFact('room-a', 2, 'jeopardy'), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefusedWith(prepared, cmd(prepared, 'CLOSE_GAME', { eventGameId: 'g3', outcome: 'COMPLETED' }), resultFact('room-a', 3, 'wer-ist-das'), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefusedWith(prepared, cmd(prepared, 'CLOSE_GAME', { eventGameId: 'zz', outcome: 'COMPLETED' }), resultFact('room-a', 3, 'wer-ist-das'), 'EVENT_SERIES_GAME_UNKNOWN');
+  });
+  it('N3: refuses the same command with a stale version', () => {
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    const command = cmd(bound, 'CLOSE_GAME', { eventGameId: 'g1', outcome: 'COMPLETED' });
+    const fact = resultFact('room-a', 1, 'wissensduell');
+    const closed = applyEventSeriesCommand(bound, command, fact);
+    expectRefusedWith(closed, command, fact, 'EVENT_SERIES_VERSION_STALE');
+    expectRefusedWith(bound, { ...command, expectedVersion: 6 }, fact, 'EVENT_SERIES_VERSION_STALE');
+    expectRefusedWith(bound, { ...command, eventSeriesId: 'ev-2' }, fact, 'EVENT_SERIES_SCOPE_MISMATCH');
+  });
+  it('refuses a result fact of another room, run, slug or engine version as RUN_MISMATCH', () => {
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    const command = cmd(bound, 'CLOSE_GAME', { eventGameId: 'g1', outcome: 'COMPLETED' });
+    for (const fact of [
+      resultFact('room-b', 1, 'wissensduell'), resultFact('room-a', 2, 'wissensduell'), resultFact('room-a', 1, 'jeopardy'), resultFact('room-a', 1, 'weristdas'),
+      resultFact('room-a', 1, 'wissensduell', { engineVersion: 2 }),
+    ]) expectRefusedWith(bound, command, fact, 'EVENT_SERIES_RUN_MISMATCH');
+  });
+  it('refuses a result that is not final or not verified, before the outcome is looked at', () => {
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    const command = cmd(bound, 'CLOSE_GAME', { eventGameId: 'g1', outcome: 'COMPLETED' });
+    for (const status of ['GAME_END', 'RESULT_REVIEW']) expectRefusedWith(bound, command, resultFact('room-a', 1, 'wissensduell', { status }), 'EVENT_SERIES_RESULT_NOT_FINAL');
+    expectRefusedWith(bound, command, resultFact('room-a', 1, 'wissensduell', { integrity: 'REVIEW_REQUIRED' }), 'EVENT_SERIES_RESULT_UNVERIFIED');
+    expectRefusedWith(bound, { ...command, outcome: 'ABORTED_NO_RESULT' }, resultFact('room-a', 1, 'wissensduell', { status: 'RESULT_REVIEW' }), 'EVENT_SERIES_RESULT_NOT_FINAL');
+    // an aborted run that is not final stays running: no way out is invented
+    expectRefusedWith(bound, { ...command, outcome: 'ABORTED_NO_RESULT' }, resultFact('room-a', 1, 'wissensduell', { aborted: true, status: 'GAME_END' }), 'EVENT_SERIES_RESULT_NOT_FINAL');
+  });
+  it('refuses a missing outcome or one that contradicts `aborted`, and never guesses the outcome', () => {
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    const done = resultFact('room-a', 1, 'wissensduell');
+    const aborted = resultFact('room-a', 1, 'wissensduell', { aborted: true });
+    const withOutcome = (outcome: unknown) => cmd(bound, 'CLOSE_GAME', { eventGameId: 'g1', outcome });
+    for (const outcome of ['ABORTED_WITH_VALID_RESULT', 'ABORTED_NO_RESULT']) expectRefusedWith(bound, withOutcome(outcome), done, 'EVENT_SERIES_OUTCOME_MISMATCH');
+    expectRefusedWith(bound, withOutcome('COMPLETED'), aborted, 'EVENT_SERIES_OUTCOME_MISMATCH');
+    expectRefusedWith(bound, cmd(bound, 'CLOSE_GAME', { eventGameId: 'g1' }), done, 'EVENT_SERIES_OUTCOME_MISMATCH');
+    expectRefusedWith(bound, cmd(bound, 'CLOSE_GAME', { eventGameId: 'g1' }), aborted, 'EVENT_SERIES_OUTCOME_MISMATCH');
+    for (const outcome of ['SKIPPED_BEFORE_START', 'completed', '', null, 5]) expectRefusedWith(bound, withOutcome(outcome), done, 'EVENT_SERIES_COMMAND_INVALID');
+  });
+  it('refuses a missing, malformed or surplus result fact as COMMAND_INVALID', () => {
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    const command = cmd(bound, 'CLOSE_GAME', { eventGameId: 'g1', outcome: 'COMPLETED' });
+    for (const fact of [
+      undefined, null, {}, runFact('room-a', 1, 'wissensduell'), resultFact('room-a', 1, 'wissensduell', { extra: 1 }),
+      resultFact('room-a', 1, 'wissensduell', { resultRevision: 0 }), resultFact('room-a', 1, 'wissensduell', { resultRevision: 1.5 }),
+      resultFact('room-a', 1, 'wissensduell', { resultId: '' }), resultFact('room-a', 1, 'wissensduell', { status: 'DONE' }),
+      resultFact('room-a', 1, 'wissensduell', { integrity: 'OK' }), resultFact('room-a', 1, 'wissensduell', { aborted: 'false' }),
+      resultFact('room-a', 1, 'wissensduell', { aborted: undefined }),
+    ]) expectRefusedWith(bound, command, fact, 'EVENT_SERIES_COMMAND_INVALID');
+    expectRefusedWith(bound, { ...command, status: 'FINALIZED' }, resultFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_COMMAND_INVALID');
+    expectRefusedWith(bound, { ...command, aborted: false }, resultFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_COMMAND_INVALID');
+    expectRefusedWith(bound, { ...command, result: { resultId: 'x', resultRevision: 1 } }, resultFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_COMMAND_INVALID');
+  });
+  it('refuses a result id that is already pinned for another entry and counts no result twice', () => {
+    const afterFirst = p2();
+    const bound = bindRun(prepare(afterFirst, 'g2'), 'g2', 'room-a', 2, 'jeopardy');
+    const command = cmd(bound, 'CLOSE_GAME', { eventGameId: 'g2', outcome: 'COMPLETED' });
+    expectRefusedWith(bound, command, resultFact('room-a', 2, 'jeopardy', { resultId: 'r-room-a-1' }), 'EVENT_SERIES_RESULT_ALREADY_PINNED');
+    expectRefusedWith(bound, { ...command, outcome: 'ABORTED_WITH_VALID_RESULT' }, resultFact('room-a', 2, 'jeopardy', { aborted: true, resultId: 'r-room-a-1' }), 'EVENT_SERIES_RESULT_ALREADY_PINNED');
+    const closed = closeGame(bound, 'g2', 'COMPLETED', resultFact('room-a', 2, 'jeopardy'));
+    const pinned = closed.games.flatMap(game => (game.result ? [game.result.resultId] : []));
+    expect(pinned).toEqual(['r-room-a-1', 'r-room-a-2']);
+  });
+  it('pins the revision of the fact exactly', () => {
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    const closed = closeGame(bound, 'g1', 'COMPLETED', resultFact('room-a', 1, 'wissensduell', { resultRevision: 9 }));
+    expect(gameOf(closed, 'g1')?.result).toEqual({ resultId: 'r-room-a-1', resultRevision: 9 });
+  });
+});
+
+describe('INTERMISSION and preparation after a played game', () => {
+  it('P7: cancelling the next preparation returns to INTERMISSION; before any played game it stays ACTIVE', () => {
+    const intermission = p2();
+    const prepared = prepare(intermission, 'g2');
+    expect(prepared.phase).toBe('ACTIVE');
+    const cancelled = cancel(prepared, 'g2');
+    expect(cancelled.phase).toBe('INTERMISSION');
+    expect(cancelled.eventStateVersion).toBe(intermission.eventStateVersion + 2);
+    expect(cancelled.games).toEqual(intermission.games);
+    expect(states(prepare(cancelled, 'g2'))[1]).toBe('g2:SETUP');
+    // only skipped entries before: no game was played, so ACTIVE
+    const skipped = skip(p1(), 'g1');
+    expect(cancel(prepare(skipped, 'g2'), 'g2').phase).toBe('ACTIVE');
+  });
+  it('a bound (running) entry cannot be cancelled and blocks any preparation', () => {
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    expectRefused(bound, cmd(bound, 'CANCEL_PREPARATION', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefused(bound, cmd(bound, 'PREPARE_GAME', { eventGameId: 'g2' }), 'EVENT_SERIES_PHASE_INVALID');
+    expectRefused(bound, cmd(bound, 'SKIP_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefused(bound, cmd(bound, 'REMOVE_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefused(bound, cmd(bound, 'REORDER_GAMES', { orderedGameIds: ['g1', 'g2', 'g3'] }), 'EVENT_SERIES_ORDER_INVALID');
+  });
+  it('FIXED_ORDER only prepares the next planned entry in INTERMISSION, FLEXIBLE_ORDER any (P5 with reorder)', () => {
+    const fixed = p2();
+    expectRefused(fixed, cmd(fixed, 'PREPARE_GAME', { eventGameId: 'g3' }), 'EVENT_SERIES_ORDER_INVALID');
+    const reordered = reorder(fixed, ['g3', 'g2']);
+    expect(states(reordered)).toEqual(['g1:CLOSED', 'g3:SCHEDULED', 'g2:SCHEDULED']);
+    expect(states(prepare(reordered, 'g3'))[1]).toBe('g3:SETUP');
+    const flexible = play(start(e0('FLEXIBLE_ORDER')), 'g2', 'room-a', 1, 'jeopardy');
+    expect(states(prepare(flexible, 'g3'))).toEqual(['g1:SCHEDULED', 'g2:CLOSED', 'g3:SETUP']);
+  });
+  it('allows ADD_GAME, REMOVE_GAME and SKIP_GAME in INTERMISSION without leaving it; START_EVENT is refused', () => {
+    const intermission = p2();
+    expect(add(intermission, 'g4', 'jeopardy').phase).toBe('INTERMISSION');
+    expect(run(intermission, 'REMOVE_GAME', { eventGameId: 'g3' }).phase).toBe('INTERMISSION');
+    const skipped = skip(intermission, 'g2');
+    expect(skipped.phase).toBe('INTERMISSION');
+    expect(states(prepare(skipped, 'g3'))).toEqual(['g1:CLOSED', 'g2:CLOSED', 'g3:SETUP']);
+    expectRefused(intermission, cmd(intermission, 'START_EVENT'), 'EVENT_SERIES_PHASE_INVALID');
+  });
+  it('keeps closed entries and the config protected (N4): no remove, reorder, skip, prepare, cancel or bind', () => {
+    const state = p3();
+    const closedBefore = JSON.stringify([gameOf(state, 'g1'), gameOf(state, 'g2')]);
+    expectRefused(state, cmd(state, 'REMOVE_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefused(state, cmd(state, 'SKIP_GAME', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefused(state, cmd(state, 'PREPARE_GAME', { eventGameId: 'g2' }), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefused(state, cmd(state, 'CANCEL_PREPARATION', { eventGameId: 'g1' }), 'EVENT_SERIES_GAME_LOCKED');
+    expectRefused(state, cmd(state, 'REORDER_GAMES', { orderedGameIds: ['g1', 'g3'] }), 'EVENT_SERIES_ORDER_INVALID');
+    const next = add(reorder(add(state, 'g4', 'jeopardy'), ['g4', 'g3']), 'g5', 'jeopardy');
+    expect(JSON.stringify([gameOf(next, 'g1'), gameOf(next, 'g2')])).toBe(closedBefore);
+    expect(next.config).toEqual(state.config);
+  });
+  it('plays a whole FIXED_ORDER programme with skips, an abort without result and bounded playOrder', () => {
+    let state = p3();
+    state = skip(state, 'g3');
+    state = add(state, 'g4', 'wissensduell');
+    const bound = bindRun(prepare(state, 'g4'), 'g4', 'room-b', 1, 'wissensduell');
+    expect(gameOf(bound, 'g4')?.playOrder).toBe(3);
+    const closed = closeGame(bound, 'g4', 'ABORTED_NO_RESULT', resultFact('room-b', 1, 'wissensduell', { aborted: true }));
+    expect(closed.phase).toBe('INTERMISSION');
+    expect(states(closed)).toEqual(['g1:CLOSED', 'g2:CLOSED', 'g3:CLOSED', 'g4:CLOSED']);
+    expect(closed.games.map(game => game.playOrder)).toEqual([1, 2, null, 3]);
+    expect(closed.eventStateVersion).toBe(p3().eventStateVersion + 5);
+  });
+  it('P12: stores P2 as JSON, loads it and continues to the identical end state as without the interruption', () => {
+    const direct = p3();
+    const resumed = play(parseEventSeriesState(JSON.parse(JSON.stringify(p2()))), 'g2', 'room-a', 2, 'jeopardy');
+    expect(resumed).toEqual(direct);
+    expect(parseEventSeriesState(clone(direct))).toEqual(direct);
+    // also between bind and close
+    const bound = bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+    const closed = closeGame(parseEventSeriesState(clone(bound)), 'g1', 'COMPLETED', resultFact('room-a', 1, 'wissensduell'));
+    expect(closed).toEqual(p2());
+  });
+  it('keeps an independent second event unaffected', () => {
+    const other = createEventSeries({ eventSeriesId: 'ev-2', orderMode: 'FLEXIBLE_ORDER' });
+    const first = p2();
+    const other2 = add(other, 'g1', 'wissensduell');
+    // the same room and run in another event are separate scopes
+    const prepared = prepare(start(other2), 'g1');
+    const bound = applyEventSeriesCommand(prepared, cmd(prepared, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'wissensduell'));
+    expect(gameOf(bound, 'g1')?.playOrder).toBe(1);
+    expect(first.eventSeriesId).toBe('ev-1');
+    expectRefusedWith(first, { ...cmd(first, 'BIND_RUN', { eventGameId: 'g2', roomId: 'room-c', runIndex: 1 }), eventSeriesId: 'ev-2' }, runFact('room-c', 1, 'jeopardy'), 'EVENT_SERIES_SCOPE_MISMATCH');
+  });
+  it('reports version exhaustion for BIND_RUN and CLOSE_GAME without change', () => {
+    const top = Number.MAX_SAFE_INTEGER;
+    const prepared = { ...prepare(p1(), 'g1'), eventStateVersion: top };
+    expectRefusedWith(prepared, { type: 'BIND_RUN', eventSeriesId: 'ev-1', expectedVersion: top, eventGameId: 'g1', roomId: 'room-a', runIndex: 1 }, runFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_VERSION_EXHAUSTED');
+    const bound = { ...bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell'), eventStateVersion: top };
+    expectRefusedWith(bound, { type: 'CLOSE_GAME', eventSeriesId: 'ev-1', expectedVersion: top, eventGameId: 'g1', outcome: 'COMPLETED' }, resultFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_VERSION_EXHAUSTED');
+    const intermission = { ...p2(), eventStateVersion: top };
+    expectRefusedWith(intermission, { type: 'PREPARE_GAME', eventSeriesId: 'ev-1', expectedVersion: top, eventGameId: 'g2' }, undefined, 'EVENT_SERIES_VERSION_EXHAUSTED');
+  });
+  it('carries no fact values in an error', () => {
+    const prepared = prepare(p1(), 'g1');
+    const error = (() => {
+      try {
+        applyEventSeriesCommand(prepared, cmd(prepared, 'BIND_RUN', { eventGameId: 'g1', roomId: 'room-a', runIndex: 1 }), runFact('geheim-raum', 1, 'wissensduell'));
+      } catch (e) { return e as Error; }
+      return null;
+    })();
+    expect(error?.message).toBe('EVENT_SERIES_RUN_MISMATCH');
+    expect(JSON.stringify(error)).not.toContain('geheim');
+  });
+});
+
+describe('strict loading of runs, results and INTERMISSION', () => {
+  const mutate = (build: () => EventSeriesState, fn: (state: Record<string, any>) => void) => { const state = clone(build()) as Record<string, any>; fn(state); return state; };
+  const boundState = () => bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+  const noResult = () => closeGame(boundState(), 'g1', 'ABORTED_NO_RESULT', resultFact('room-a', 1, 'wissensduell', { aborted: true }));
+  const secondBound = () => bindRun(prepare(p2(), 'g2'), 'g2', 'room-a', 2, 'jeopardy');
+  const flexibleBound = () => bindRun(prepare(start(e0('FLEXIBLE_ORDER')), 'g1'), 'g1', 'room-a', 1, 'wissensduell');
+
+  it('accepts every reachable state and its JSON copy', () => {
+    for (const state of [boundState(), p2(), p3(), noResult(), secondBound(), cancel(prepare(p2(), 'g2'), 'g2'), skip(p2(), 'g2'), flexibleBound()]) {
+      expect(parseEventSeriesState(clone(state))).toEqual(state);
+    }
+  });
+  it('rejects damaged or unreachable states with STATE_INVALID', () => {
+    const damaged: Record<string, unknown> = {
+      'INTERMISSION with current entry': mutate(boundState, s => { s.phase = 'INTERMISSION'; }),
+      'INTERMISSION with prepared entry': mutate(() => prepare(p2(), 'g2'), s => { s.phase = 'INTERMISSION'; }),
+      'INTERMISSION without played game': mutate(() => skip(p1(), 'g1'), s => { s.phase = 'INTERMISSION'; }),
+      'INTERMISSION without any entry closed': mutate(p1, s => { s.phase = 'INTERMISSION'; }),
+      'ACTIVE after a played game without current': mutate(p2, s => { s.phase = 'ACTIVE'; }),
+      'SETUP phase with played game': mutate(p2, s => { s.phase = 'SETUP'; s.config = null; }),
+      'running entry without run': mutate(boundState, s => { s.games[0].run = null; }),
+      'running entry without playOrder': mutate(boundState, s => { s.games[0].playOrder = null; }),
+      'running entry with outcome': mutate(boundState, s => { s.games[0].outcome = 'COMPLETED'; }),
+      'running entry with result': mutate(boundState, s => { s.games[0].result = { resultId: 'x', resultRevision: 1 }; }),
+      'running entry with extra run field': mutate(boundState, s => { s.games[0].run.extra = 1; }),
+      'run engineVersion 0': mutate(boundState, s => { s.games[0].run.engineVersion = 0; }),
+      'run index 0': mutate(boundState, s => { s.games[0].run.runIndex = 0; }),
+      'run room invalid': mutate(boundState, s => { s.games[0].run.roomId = 'a b'; }),
+      'run missing field': mutate(boundState, s => { delete s.games[0].run.engineVersion; }),
+      'playOrder 0': mutate(boundState, s => { s.games[0].playOrder = 0; }),
+      'playOrder starts at 2': mutate(boundState, s => { s.games[0].playOrder = 2; }),
+      'playOrder fraction': mutate(boundState, s => { s.games[0].playOrder = 1.5; }),
+      'playOrder gap': mutate(p3, s => { s.games[1].playOrder = 3; }),
+      'playOrder duplicate': mutate(p3, s => { s.games[1].playOrder = 1; }),
+      'running entry not highest': mutate(secondBound, s => { s.games[0].playOrder = 2; s.games[1].playOrder = 1; }),
+      'duplicate run pair': mutate(secondBound, s => { s.games[1].run.runIndex = 1; }),
+      'duplicate result id': mutate(p3, s => { s.games[1].result.resultId = s.games[0].result.resultId; }),
+      'two current entries': mutate(flexibleBound, s => { s.games[1].state = 'SETUP'; }),
+      'FIXED planned before running entry': mutate(boundState, s => { s.games = [s.games[1], s.games[0], s.games[2]]; }),
+      'COMPLETED without result': mutate(p2, s => { s.games[0].result = null; }),
+      'COMPLETED without run': mutate(p2, s => { s.games[0].run = null; }),
+      'COMPLETED without playOrder': mutate(p2, s => { s.games[0].playOrder = null; }),
+      'ABORTED_WITH_VALID_RESULT without result': mutate(p2, s => { s.games[0].outcome = 'ABORTED_WITH_VALID_RESULT'; s.games[0].result = null; }),
+      'ABORTED_NO_RESULT with result': mutate(noResult, s => { s.games[0].result = { resultId: 'r-room-a-1', resultRevision: 3 }; }),
+      'SKIPPED_BEFORE_START with run': mutate(() => skip(p1(), 'g1'), s => { s.games[0].run = { roomId: 'room-a', runIndex: 1, engineVersion: 1 }; s.games[0].playOrder = 1; }),
+      'closed outcome missing': mutate(p2, s => { s.games[0].outcome = null; }),
+      'closed outcome unknown': mutate(p2, s => { s.games[0].outcome = 'DONE'; }),
+      'result revision 0': mutate(p2, s => { s.games[0].result.resultRevision = 0; }),
+      'result extra field': mutate(p2, s => { s.games[0].result.extra = 1; }),
+      'result id invalid': mutate(p2, s => { s.games[0].result.resultId = ''; }),
+      'result missing field': mutate(p2, s => { delete s.games[0].result.resultRevision; }),
+      'planned entry with run': mutate(p2, s => { s.games[1].run = { roomId: 'room-z', runIndex: 1, engineVersion: 1 }; }),
+      'planned entry with playOrder': mutate(p2, s => { s.games[1].playOrder = 2; }),
+      'prepared entry with result': mutate(() => prepare(p2(), 'g2'), s => { s.games[1].result = { resultId: 'x', resultRevision: 1 }; }),
+    };
+    for (const [name, raw] of Object.entries(damaged)) expect([name, codeOf(() => parseEventSeriesState(raw))]).toEqual([name, 'EVENT_SERIES_STATE_INVALID']);
+  });
+  it('a damaged INTERMISSION state blocks every command', () => {
+    const raw = mutate(p2, s => { s.games[0].result = null; });
+    expectRefused(raw, { type: 'PREPARE_GAME', eventSeriesId: 'ev-1', expectedVersion: 8, eventGameId: 'g2' }, 'EVENT_SERIES_STATE_INVALID');
   });
 });

@@ -1,13 +1,16 @@
 // ============================================================
-// N12B1/N12B2 — Event series: SETUP and ACTIVE phase, start and game preparation (pure domain, SERVER-PRIVATE)
+// N12B1/N12B2/N12B3 — Event series: SETUP, ACTIVE and INTERMISSION phase, game preparation, run binding and closing (pure domain, SERVER-PRIVATE)
 //
 // A small, validated, serialisable event state: identity, an EXPLICIT order mode, a programme of games and a version counter. Transitions:
-// create (version 1), ADD_GAME, REMOVE_GAME, REORDER_GAMES, START_EVENT, PREPARE_GAME, CANCEL_PREPARATION, SKIP_GAME. Every accepted command checks the
-// event id, `expectedVersion`, the command shape and the loaded state invariants, and raises the version exactly once. A refused command changes nothing;
-// the input state is never mutated.
+// create (version 1), ADD_GAME, REMOVE_GAME, REORDER_GAMES, START_EVENT, PREPARE_GAME, CANCEL_PREPARATION, SKIP_GAME, BIND_RUN, CLOSE_GAME. Every
+// accepted command checks the event id, `expectedVersion`, the command shape and the loaded state invariants, and raises the version exactly once.
+// A refused command changes nothing; the input state is never mutated.
 //
-// NOT part of this module (open, later N12B packages): BIND_RUN, CLOSE_GAME, the phase INTERMISSION, game state ACTIVE, outcomes other than
-// SKIPPED_BEFORE_START, runs, results, points, persistence, API, socket, UI. This is NOT an event engine and nothing calls it.
+// Trusted facts: BIND_RUN needs a RunFact and CLOSE_GAME a ResultFact. They come from a SEPARATE third argument (the adapter reads them inside its
+// transaction), never from client fields of the command. Facts are strictly validated; a missing or malformed fact refuses the command.
+//
+// NOT part of this module (open, later packages): persistence, CAS, receipts, rights, points, API, socket, UI, real game engines, and any way out of
+// a bound run that is never finalised (OF-03/OF-04). This is NOT an event engine and nothing calls it.
 // There is NO default for `orderMode`. No clock, no randomness, no database here.
 // ============================================================
 
@@ -18,7 +21,7 @@ export const EVENT_SERIES_SCHEMA_VERSION = 1 as const;
 export const EVENT_SERIES_ORDER_MODES = ['FIXED_ORDER', 'FLEXIBLE_ORDER'] as const;
 export type EventSeriesOrderMode = (typeof EVENT_SERIES_ORDER_MODES)[number];
 
-/** Error codes of the SETUP subset (names from N12A design §12.4). Later packages add the remaining codes. */
+/** Error codes (names from N12A design §12.4). EVENT_SERIES_RESULT_ALREADY_PINNED is an addition of N12B3 (see handoff). */
 export const EVENT_SERIES_ERROR_CODES = [
   'EVENT_SERIES_STATE_INVALID',
   'EVENT_SERIES_COMMAND_INVALID',
@@ -30,6 +33,12 @@ export const EVENT_SERIES_ERROR_CODES = [
   'EVENT_SERIES_GAME_LOCKED',
   'EVENT_SERIES_PHASE_INVALID',
   'EVENT_SERIES_ORDER_INVALID',
+  'EVENT_SERIES_RUN_MISMATCH',
+  'EVENT_SERIES_RUN_ALREADY_BOUND',
+  'EVENT_SERIES_RESULT_NOT_FINAL',
+  'EVENT_SERIES_RESULT_UNVERIFIED',
+  'EVENT_SERIES_OUTCOME_MISMATCH',
+  'EVENT_SERIES_RESULT_ALREADY_PINNED',
 ] as const;
 export type EventSeriesErrorCode = (typeof EVENT_SERIES_ERROR_CODES)[number];
 
@@ -45,20 +54,40 @@ export class EventSeriesError extends Error {
 
 const IdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const VersionSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const PositiveIntSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const OrderModeSchema = z.enum(EVENT_SERIES_ORDER_MODES);
 const CANONICAL_SLUGS: ReadonlySet<string> = new Set(Object.values(GAME_SLUGS));
 const isCanonicalSlug = (slug: string): boolean => CANONICAL_SLUGS.has(slug) && resolveCanonicalSlug(slug) === slug;
 const SlugSchema = z.string().refine(isCanonicalSlug);
 
+const RunSchema = z.object({ roomId: IdSchema, runIndex: PositiveIntSchema, engineVersion: PositiveIntSchema }).strict();
+const ResultRefSchema = z.object({ resultId: IdSchema, resultRevision: PositiveIntSchema }).strict();
+
 /**
- * Reachable entries in this package: SCHEDULED, SETUP (prepared, no run yet) and CLOSED with SKIPPED_BEFORE_START.
- * run, playOrder, outcome and result are explicitly null (never absent) unless the outcome is set (CLOSED).
+ * Entry shapes (design §12.5, invariants 3 to 5). run, playOrder, outcome and result are explicitly null (never absent) where they are not set.
+ *  - SCHEDULED, SETUP: all four null.
+ *  - ACTIVE: run and playOrder set, outcome and result null.
+ *  - CLOSED: SKIPPED_BEFORE_START without run/playOrder/result; COMPLETED and ABORTED_WITH_VALID_RESULT with run, playOrder and pinned result;
+ *    ABORTED_NO_RESULT with run and playOrder but result null.
  */
-const entryBase = { eventGameId: IdSchema, gameSlug: SlugSchema, playOrder: z.null(), run: z.null(), result: z.null() };
-const ScheduledGameSchema = z.object({ ...entryBase, state: z.literal('SCHEDULED'), outcome: z.null() }).strict();
-const PreparedGameSchema = z.object({ ...entryBase, state: z.literal('SETUP'), outcome: z.null() }).strict();
-const SkippedGameSchema = z.object({ ...entryBase, state: z.literal('CLOSED'), outcome: z.literal('SKIPPED_BEFORE_START') }).strict();
-const GameSchema = z.discriminatedUnion('state', [ScheduledGameSchema, PreparedGameSchema, SkippedGameSchema]);
+const entryBase = { eventGameId: IdSchema, gameSlug: SlugSchema };
+const noRun = { playOrder: z.null(), run: z.null(), result: z.null() };
+const ScheduledGameSchema = z.object({ ...entryBase, ...noRun, state: z.literal('SCHEDULED'), outcome: z.null() }).strict();
+const PreparedGameSchema = z.object({ ...entryBase, ...noRun, state: z.literal('SETUP'), outcome: z.null() }).strict();
+const ActiveGameSchema = z.object({
+  ...entryBase, state: z.literal('ACTIVE'), playOrder: PositiveIntSchema, run: RunSchema, outcome: z.null(), result: z.null(),
+}).strict();
+const SkippedGameSchema = z.object({ ...entryBase, ...noRun, state: z.literal('CLOSED'), outcome: z.literal('SKIPPED_BEFORE_START') }).strict();
+const ClosedWithResultSchema = z.object({
+  ...entryBase, state: z.literal('CLOSED'), playOrder: PositiveIntSchema, run: RunSchema,
+  outcome: z.enum(['COMPLETED', 'ABORTED_WITH_VALID_RESULT']), result: ResultRefSchema,
+}).strict();
+const ClosedNoResultSchema = z.object({
+  ...entryBase, state: z.literal('CLOSED'), playOrder: PositiveIntSchema, run: RunSchema, outcome: z.literal('ABORTED_NO_RESULT'), result: z.null(),
+}).strict();
+const GameSchema = z.union([
+  ScheduledGameSchema, PreparedGameSchema, ActiveGameSchema, SkippedGameSchema, ClosedWithResultSchema, ClosedNoResultSchema,
+]);
 export type EventSeriesGame = z.infer<typeof GameSchema>;
 
 const ConfigSchema = z.object({ schemaVersion: z.literal(EVENT_SERIES_SCHEMA_VERSION), orderMode: OrderModeSchema }).strict();
@@ -68,7 +97,7 @@ export const EventSeriesStateSchema = z.object({
   schemaVersion: z.literal(EVENT_SERIES_SCHEMA_VERSION),
   eventSeriesId: IdSchema,
   eventStateVersion: VersionSchema,
-  phase: z.enum(['SETUP', 'ACTIVE']),
+  phase: z.enum(['SETUP', 'ACTIVE', 'INTERMISSION']),
   orderMode: OrderModeSchema,
   config: ConfigSchema.nullable(),
   games: z.array(GameSchema),
@@ -76,6 +105,8 @@ export const EventSeriesStateSchema = z.object({
 export type EventSeriesState = z.infer<typeof EventSeriesStateSchema>;
 
 const CreateSchema = z.object({ eventSeriesId: IdSchema, orderMode: OrderModeSchema }).strict();
+
+const CloseOutcomeSchema = z.enum(['COMPLETED', 'ABORTED_WITH_VALID_RESULT', 'ABORTED_NO_RESULT']);
 
 const base = { eventSeriesId: IdSchema, expectedVersion: VersionSchema };
 const CommandSchema = z.discriminatedUnion('type', [
@@ -86,28 +117,69 @@ const CommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('PREPARE_GAME'), ...base, eventGameId: IdSchema }).strict(),
   z.object({ type: z.literal('CANCEL_PREPARATION'), ...base, eventGameId: IdSchema }).strict(),
   z.object({ type: z.literal('SKIP_GAME'), ...base, eventGameId: IdSchema }).strict(),
+  z.object({ type: z.literal('BIND_RUN'), ...base, eventGameId: IdSchema, roomId: IdSchema, runIndex: PositiveIntSchema }).strict(),
+  // a missing outcome is reported as OUTCOME_MISMATCH (design §12.4), an unknown one as COMMAND_INVALID; the outcome is never derived from `aborted`
+  z.object({ type: z.literal('CLOSE_GAME'), ...base, eventGameId: IdSchema, outcome: CloseOutcomeSchema.optional() }).strict(),
 ]);
 export type EventSeriesCommand = z.infer<typeof CommandSchema>;
 
+/** Trusted adapter input (design §12.2), read inside the transaction and never taken from the client. */
+const RunFactSchema = z.object({
+  roomId: IdSchema, runIndex: PositiveIntSchema, gameSlug: z.string().max(128), engineVersion: PositiveIntSchema,
+}).strict();
+const ResultFactSchema = z.object({
+  roomId: IdSchema, runIndex: PositiveIntSchema, gameSlug: z.string().max(128), engineVersion: PositiveIntSchema,
+  resultId: IdSchema, resultRevision: PositiveIntSchema,
+  status: z.enum(['GAME_END', 'RESULT_REVIEW', 'FINALIZED']), aborted: z.boolean(), integrity: z.enum(['VERIFIED', 'REVIEW_REQUIRED']),
+}).strict();
+export type EventSeriesRunFact = z.infer<typeof RunFactSchema>;
+export type EventSeriesResultFact = z.infer<typeof ResultFactSchema>;
+
+function parseFact<S extends z.ZodTypeAny>(schema: S, raw: unknown): z.infer<S> {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw new EventSeriesError('EVENT_SERIES_COMMAND_INVALID');
+  return parsed.data as z.infer<S>;
+}
+
 // ── Loading ──────────────────────────────────────────────────
 
-/** Strict load: structure first, then invariants. A damaged state is rejected as a whole, never repaired. Returns a fresh copy. */
+const isCurrent = (game: EventSeriesGame): boolean => game.state === 'SETUP' || game.state === 'ACTIVE';
+/** A game was played when it was closed with a bound run (skipped entries never had one). */
+const isPlayed = (game: EventSeriesGame): boolean => game.state === 'CLOSED' && game.run !== null;
+
+/** Strict load: structure first, then invariants 1 to 10 of design §12.5. A damaged state is rejected as a whole, never repaired. Returns a fresh copy. */
 export function parseEventSeriesState(raw: unknown): EventSeriesState {
   const parsed = EventSeriesStateSchema.safeParse(raw);
   if (!parsed.success) throw new EventSeriesError('EVENT_SERIES_STATE_INVALID');
   const state = parsed.data;
   const invalid = () => new EventSeriesError('EVENT_SERIES_STATE_INVALID');
+  // 1: unique entry ids, unique (roomId, runIndex) pairs, unique result ids
   if (new Set(state.games.map(game => game.eventGameId)).size !== state.games.length) throw invalid();
+  const runKeys = state.games.flatMap(game => (game.run ? [JSON.stringify([game.run.roomId, game.run.runIndex])] : []));
+  if (new Set(runKeys).size !== runKeys.length) throw invalid();
+  const resultIds = state.games.flatMap(game => (game.result ? [game.result.resultId] : []));
+  if (new Set(resultIds).size !== resultIds.length) throw invalid();
+  // 7: config
   if (state.phase === 'SETUP') {
     // not started: no frozen config, every entry still planned
     if (state.config !== null || state.games.some(game => game.state !== 'SCHEDULED')) throw invalid();
   } else if (state.config === null || state.config.orderMode !== state.orderMode) {
     throw invalid();
   }
-  // at most one current (prepared) entry
-  const currentIndex = state.games.findIndex(game => game.state === 'SETUP');
-  if (state.games.filter(game => game.state === 'SETUP').length > 1) throw invalid();
-  // FIXED_ORDER: nothing planned may stand before the current entry
+  // 2: at most one current entry (prepared or running)
+  const current = state.games.filter(isCurrent);
+  if (current.length > 1) throw invalid();
+  // 6: playOrder is gapless 1..n; a running entry carries the highest value
+  const orders = state.games.flatMap(game => (game.playOrder !== null ? [game.playOrder] : [])).sort((a, b) => a - b);
+  if (orders.some((order, index) => order !== index + 1)) throw invalid();
+  const running = current[0];
+  if (running && running.state === 'ACTIVE' && running.playOrder !== orders.length) throw invalid();
+  // 8 and 9: INTERMISSION needs a played game and no current entry; ACTIVE needs a current entry or no played game yet
+  const played = state.games.some(isPlayed);
+  if (state.phase === 'INTERMISSION' && (current.length > 0 || !played)) throw invalid();
+  if (state.phase === 'ACTIVE' && current.length === 0 && played) throw invalid();
+  // 10: FIXED_ORDER: nothing planned may stand before the current entry
+  const currentIndex = state.games.findIndex(isCurrent);
   if (state.orderMode === 'FIXED_ORDER' && currentIndex >= 0 && state.games.slice(0, currentIndex).some(game => game.state === 'SCHEDULED')) throw invalid();
   return state;
 }
@@ -131,14 +203,16 @@ export function createEventSeries(raw: unknown): EventSeriesState {
 }
 
 /**
- * Applies one command. Check order: stored state → command shape → event id → version → entry → order → free version step.
+ * Applies one command. Check order: stored state → command shape → event id → version → entry → entry state → phase → order → facts → free version step.
+ * `rawFacts` is the trusted adapter input: a RunFact for BIND_RUN, a ResultFact for CLOSE_GAME; any other command refuses a supplied fact.
  * Success returns a NEW state with `eventStateVersion + 1`; the input is untouched. Any error leaves everything unchanged.
  */
-export function applyEventSeriesCommand(rawState: unknown, rawCommand: unknown): EventSeriesState {
+export function applyEventSeriesCommand(rawState: unknown, rawCommand: unknown, rawFacts?: unknown): EventSeriesState {
   const state = parseEventSeriesState(rawState);
   const parsed = CommandSchema.safeParse(rawCommand);
   if (!parsed.success) throw new EventSeriesError('EVENT_SERIES_COMMAND_INVALID');
   const command = parsed.data;
+  if (rawFacts !== undefined && command.type !== 'BIND_RUN' && command.type !== 'CLOSE_GAME') throw new EventSeriesError('EVENT_SERIES_COMMAND_INVALID');
   if (command.eventSeriesId !== state.eventSeriesId) throw new EventSeriesError('EVENT_SERIES_SCOPE_MISMATCH');
   if (command.expectedVersion !== state.eventStateVersion) throw new EventSeriesError('EVENT_SERIES_VERSION_STALE');
 
@@ -185,25 +259,70 @@ export function applyEventSeriesCommand(rawState: unknown, rawCommand: unknown):
     case 'PREPARE_GAME': {
       const entry = find(command.eventGameId);
       if (entry.state !== 'SCHEDULED') throw new EventSeriesError('EVENT_SERIES_GAME_LOCKED');
-      if (state.phase !== 'ACTIVE' || state.games.some(game => game.state === 'SETUP')) throw new EventSeriesError('EVENT_SERIES_PHASE_INVALID');
+      // allowed after the start, also from INTERMISSION; any prepared or running entry blocks it
+      if (state.phase === 'SETUP' || state.games.some(isCurrent)) throw new EventSeriesError('EVENT_SERIES_PHASE_INVALID');
       if (state.orderMode === 'FIXED_ORDER' && state.games.find(game => game.state === 'SCHEDULED')?.eventGameId !== entry.eventGameId) {
         throw new EventSeriesError('EVENT_SERIES_ORDER_INVALID');
       }
       games = replace(entry.eventGameId, { ...entry, state: 'SETUP' });
+      phase = 'ACTIVE';
       break;
     }
     case 'CANCEL_PREPARATION': {
       const entry = find(command.eventGameId);
       if (entry.state !== 'SETUP') throw new EventSeriesError('EVENT_SERIES_GAME_LOCKED');
-      // no game has been played in this scope, so the phase stays ACTIVE (INTERMISSION is not reachable yet)
+      // back to INTERMISSION when a game was already played, otherwise the event simply stays ACTIVE (invariants 8 and 9)
       games = replace(entry.eventGameId, { ...entry, state: 'SCHEDULED' });
+      phase = state.games.some(isPlayed) ? 'INTERMISSION' : 'ACTIVE';
       break;
     }
     case 'SKIP_GAME': {
       const entry = find(command.eventGameId);
       if (entry.state !== 'SCHEDULED') throw new EventSeriesError('EVENT_SERIES_GAME_LOCKED');
-      if (state.phase !== 'ACTIVE') throw new EventSeriesError('EVENT_SERIES_PHASE_INVALID');
+      if (state.phase === 'SETUP') throw new EventSeriesError('EVENT_SERIES_PHASE_INVALID');
       games = replace(entry.eventGameId, { ...entry, state: 'CLOSED', outcome: 'SKIPPED_BEFORE_START' });
+      break;
+    }
+    case 'BIND_RUN': {
+      const entry = find(command.eventGameId);
+      if (entry.state !== 'SETUP') throw new EventSeriesError('EVENT_SERIES_GAME_LOCKED');
+      if (state.phase !== 'ACTIVE') throw new EventSeriesError('EVENT_SERIES_PHASE_INVALID');
+      const fact = parseFact(RunFactSchema, rawFacts);
+      // First verify the run identity. A previously bound run stays bound even when the new entry has a different slug.
+      if (fact.roomId !== command.roomId || fact.runIndex !== command.runIndex) {
+        throw new EventSeriesError('EVENT_SERIES_RUN_MISMATCH');
+      }
+      if (state.games.some(game => game.run?.roomId === fact.roomId && game.run.runIndex === fact.runIndex)) throw new EventSeriesError('EVENT_SERIES_RUN_ALREADY_BOUND');
+      if (fact.gameSlug !== entry.gameSlug) throw new EventSeriesError('EVENT_SERIES_RUN_MISMATCH');
+      const playOrder = state.games.filter(game => game.playOrder !== null).length + 1;
+      games = replace(entry.eventGameId, {
+        eventGameId: entry.eventGameId, gameSlug: entry.gameSlug, state: 'ACTIVE', playOrder,
+        run: { roomId: fact.roomId, runIndex: fact.runIndex, engineVersion: fact.engineVersion }, outcome: null, result: null,
+      });
+      break;
+    }
+    case 'CLOSE_GAME': {
+      const entry = find(command.eventGameId);
+      if (entry.state !== 'ACTIVE') throw new EventSeriesError('EVENT_SERIES_GAME_LOCKED');
+      if (state.phase !== 'ACTIVE') throw new EventSeriesError('EVENT_SERIES_PHASE_INVALID');
+      const fact = parseFact(ResultFactSchema, rawFacts);
+      if (fact.roomId !== entry.run.roomId || fact.runIndex !== entry.run.runIndex || fact.gameSlug !== entry.gameSlug || fact.engineVersion !== entry.run.engineVersion) {
+        throw new EventSeriesError('EVENT_SERIES_RUN_MISMATCH');
+      }
+      if (fact.status !== 'FINALIZED') throw new EventSeriesError('EVENT_SERIES_RESULT_NOT_FINAL');
+      if (fact.integrity !== 'VERIFIED') throw new EventSeriesError('EVENT_SERIES_RESULT_UNVERIFIED');
+      // the outcome is explicit and must agree with `aborted`; it is never guessed
+      const outcome = command.outcome;
+      if (outcome === undefined || (fact.aborted ? outcome === 'COMPLETED' : outcome !== 'COMPLETED')) throw new EventSeriesError('EVENT_SERIES_OUTCOME_MISMATCH');
+      const common = { eventGameId: entry.eventGameId, gameSlug: entry.gameSlug, state: 'CLOSED' as const, playOrder: entry.playOrder, run: entry.run };
+      if (outcome === 'ABORTED_NO_RESULT') {
+        games = replace(entry.eventGameId, { ...common, outcome, result: null });
+      } else {
+        // a result is pinned once: the same result id must not count for a second entry
+        if (state.games.some(game => game.result?.resultId === fact.resultId)) throw new EventSeriesError('EVENT_SERIES_RESULT_ALREADY_PINNED');
+        games = replace(entry.eventGameId, { ...common, outcome, result: { resultId: fact.resultId, resultRevision: fact.resultRevision } });
+      }
+      phase = 'INTERMISSION';
       break;
     }
   }
