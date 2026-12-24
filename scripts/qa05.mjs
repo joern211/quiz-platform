@@ -11,7 +11,7 @@ const prefix = number => 'qa05/pr-' + number + '/';
 const headline = m => 'QA05 #' + m.number + ' · ' + m.slot + '/2 · ' + m.cause;
 const editable = path => !/(?:^|[./_-])(?:tests?|specs?|__tests__|fixtures?|mocks?|e2e|__mocks__|snapshots?)(?:[./_-]|$)/i.test(path);
 
-function history(number, get) {
+export function history(number, get) {
   const refs = get('git/matching-refs/tags/' + prefix(number));
   guard(Array.isArray(refs) && refs.length <= 2, 'Unklares Budget');
   return refs.map(({ ref, object }, index) => {

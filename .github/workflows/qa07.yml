@@ -1,0 +1,118 @@
+name: QA07 Abschlussbericht
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR-Nummer
+        type: string
+        required: true
+      publish:
+        description: Aktivierten Pilot-PR aktualisieren
+        type: boolean
+        default: false
+  workflow_run:
+    workflows: [CI, QA03 Claude-Entwurf, QA04 Codex-Review, QA05 Korrektur, QA05 Review signal, QA06 Pause und Wiederaufnahme]
+    types: [requested, completed]
+  issue_comment:
+    types: [created, edited, deleted]
+  issues:
+    types: [closed, reopened, edited]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '13,43 * * * *'
+
+concurrency:
+  group: qa07-${{ github.event_name == 'workflow_dispatch' && !inputs.publish && github.run_id || vars.QA07_PR || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  issues: read
+
+env:
+  INPUT_PR: ${{ inputs.pr }}
+  INPUT_PUBLISH: ${{ inputs.publish }}
+  QA07_PR: ${{ vars.QA07_PR }}
+  QA07_MODE: ${{ vars.QA07_MODE }}
+
+jobs:
+  preview:
+    if: >-
+      github.event_name == 'workflow_dispatch' && !inputs.publish && github.actor_id == '330038437' &&
+      github.repository == 'joern211/quiz-platform' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/qa07-run.mjs preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  reserve:
+    if: >-
+      github.repository == 'joern211/quiz-platform' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' && vars.QA07_MODE == 'github-report' && vars.QA07_PR != '' &&
+      (github.event_name != 'workflow_dispatch' || (inputs.publish && inputs.pr == vars.QA07_PR &&
+      github.actor_id == '330038437' && github.triggering_actor == 'joern211')) &&
+      (github.event_name != 'issue_comment' || github.event.issue.number == vars.QA07_PR ||
+      github.event.comment.user.id == 330038437)
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+      issues: read
+    outputs:
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
+      create: ${{ steps.plan.outputs.create }}
+      notify: ${{ steps.plan.outputs.notify }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: plan
+        run: node scripts/qa07-run.mjs claim
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  report:
+    needs: reserve
+    if: github.run_attempt == '1' && needs.reserve.outputs.fingerprint != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/qa07-run.mjs publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINGERPRINT: ${{ needs.reserve.outputs.fingerprint }}
+          CREATE: ${{ needs.reserve.outputs.create }}
+          NOTIFY: ${{ needs.reserve.outputs.notify }}
