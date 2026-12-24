@@ -14,6 +14,25 @@ function guard(ok, message) {
   if (!ok) throw Error(message);
 }
 
+// Callers provide only reviews for the current commit. A neutral comment
+// never clears a decisive review, and one reviewer cannot clear another's.
+export function hasOutstandingReviewRequest(current) {
+  const latest = new Map();
+  for (const r of current) {
+    if (!['APPROVED', 'CHANGES_REQUESTED'].includes(r.state)) continue;
+    const time = Date.parse(r.submitted_at);
+    if (!Number.isSafeInteger(r.id) || r.id <= 0 ||
+        !Number.isSafeInteger(r.user?.id) || r.user.id <= 0 || !Number.isFinite(time)) return true;
+    const previous = latest.get(r.user.id);
+    if (!previous || time > previous.time || (time === previous.time && r.id > previous.id)) {
+      latest.set(r.user.id, { time, id: r.id, state: r.state });
+    } else if (time === previous.time && r.id === previous.id && r.state !== previous.state) {
+      return true;
+    }
+  }
+  return [...latest.values()].some(r => r.state === 'CHANGES_REQUESTED');
+}
+
 function summaryState(pr, head, comments, current, inline, links) {
   const unknown = { state: 'OFFEN_UNKLAR', links };
   const bot = comments.filter(codex);
@@ -30,7 +49,7 @@ function summaryState(pr, head, comments, current, inline, links) {
   const { status, has_any_findings: any, has_unresolved_findings: open } = code;
   if (status === 'running' && any === null && open === null) return result('REVIEW_LAEUFT');
   if (status !== 'completed' || typeof any !== 'boolean' || typeof open !== 'boolean') return unknown;
-  if (!any && (open || current.some(r => r.state === 'CHANGES_REQUESTED') ||
+  if (!any && (open || hasOutstandingReviewRequest(current) ||
     inline.some(c => codex(c) && c.original_commit_id === head))) return unknown;
   return result(!any ? 'REVIEW_OHNE_BEFUND' : open ? 'REVIEW_OFFENE_BEFUNDE' : 'REVIEW_BEFUNDE_ERLEDIGT');
 }
