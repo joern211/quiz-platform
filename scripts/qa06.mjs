@@ -1,7 +1,8 @@
 import { checkOrder } from './qa02.mjs';
-import { binding, checkCI, evidence, list, ownBot } from './qa04.mjs';
+import { binding, checkCI, evidence, list, qa03Author } from './qa04.mjs';
 import { guard } from './qa05-evidence.mjs';
 import * as correction from './qa05.mjs';
+import { appScope, requireMainRules } from './qa08-auth.mjs';
 
 const repo = 'joern211/quiz-platform';
 const owner = c => c.user?.id === 330038437 && c.user.type === 'User';
@@ -46,7 +47,7 @@ function identity(env, event, get) {
     base: env.GITHUB_SHA, paket: order.paket };
 }
 
-function revision(ctx, get) {
+function revision(ctx, get, env) {
   const { number, pr, base, pause } = ctx;
   let branch = 'qa03/issue-' + number;
   if (!pr) {
@@ -59,8 +60,8 @@ function revision(ctx, get) {
   const pull = get('pulls/' + pr);
   guard(pull.number === pr && pull.state === 'open' && pull.merged === false && pull.base.ref === 'main' &&
     pull.base.sha === base && pull.base.repo.full_name === repo && pull.head.repo.full_name === repo &&
-    (ownBot(pull) || owner(pull)) && sha.test(pull.head.sha) &&
-    binding(pull, get, pause)?.number === number, 'Fremder oder geänderter PR');
+    (qa03Author(pull, env) || owner(pull)) && sha.test(pull.head.sha) &&
+    binding(pull, get, pause, env)?.number === number, 'Fremder oder geänderter PR');
   branch = pull.head.ref;
   const head = pull.head.sha;
   guard(get('git/ref/heads/' + branch).object.sha === head, 'Branch geändert');
@@ -95,7 +96,7 @@ function readTag(get, name) {
 export function record(env, event, get) {
   const ctx = identity(env, event, get);
   guard(ctx.pause === event.comment.id, 'Kein Pausenereignis');
-  const p = revision(ctx, get);
+  const p = revision(ctx, get, env);
   writeTag(get, checkpoint(p), p);
   return p;
 }
@@ -104,7 +105,7 @@ function idle(env, get) {
   for (const status of ['in_progress', 'queued', 'waiting', 'pending', 'requested']) {
     const runs = list(get, 'actions/runs?status=' + status, 'workflow_runs');
     guard(runs.every(r => String(r.id) === env.GITHUB_RUN_ID ||
-      !/^\.github\/workflows\/(?:qa0[3456][^/]*|ci)\.yml$/.test(r.path) && typeof r.path === 'string'),
+      !/^\.github\/workflows\/(?:qa0[34568][^/]*|ci)\.yml$/.test(r.path) && typeof r.path === 'string'),
     'Anderer Lauf aktiv');
   }
 }
@@ -118,7 +119,7 @@ export function inspect(env, event, io, reserved = false, now = Date.now(), expe
     confirmed >= Date.parse(ctx.reset) && confirmed <= now && now - confirmed <= 45 * 60000,
   'Kein frischer Verfügbarkeitsnachweis nach Reset');
   const p = readTag(get, checkpoint(ctx));
-  const live = revision(ctx, get);
+  const live = revision(ctx, get, env);
   if (expectedHead && p.step === 'QA03' && expectedHead !== p.head) {
     // QA03.publish passes its own freshly created commit at its final guard.
     guard(live.head === expectedHead && p.head === p.base, 'Veröffentlichung unbestätigt');
@@ -138,6 +139,7 @@ export function inspect(env, event, io, reserved = false, now = Date.now(), expe
   }
   idle(env, get);
   if (p.step === 'QA03') {
+    if (appScope(env, p.number)) requireMainRules(get('rules/branches/main'));
     guard(env.QA03_MODE === 'subscription-only' && p.head === p.base, 'Gesicherten Commit manuell prüfen');
     return { p, use };
   }
@@ -146,7 +148,7 @@ export function inspect(env, event, io, reserved = false, now = Date.now(), expe
   const run = get('actions/runs/' + p.ci);
   guard(run.id === p.ci && run.run_attempt === p.ciAttempt && run.workflow_id === get('actions/workflows/ci.yml').id &&
     pull.head.sha === p.head && pull.base.sha === p.base && pull.state === 'open' &&
-    binding(pull, get, p.pause)?.number === p.number, 'Prüfstand geändert');
+    binding(pull, get, p.pause, env)?.number === p.number, 'Prüfstand geändert');
   const review = evidence(p.pr, p.head, p.base, list(get, 'pulls/' + p.pr + '/reviews'),
     list(get, 'pulls/' + p.pr + '/comments'), list(get, 'issues/' + p.pr + '/comments'));
   if (p.step === 'QA04') {

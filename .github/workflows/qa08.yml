@@ -1,0 +1,95 @@
+name: QA08 Authentifizierte PR-Ereignisse
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+env:
+  QA08_MODE: ${{ vars.QA08_MODE }}
+  QA08_ISSUE: ${{ vars.QA08_ISSUE }}
+  QA08_APP_SLUG: ${{ vars.QA08_APP_SLUG }}
+  QA08_APP_BOT_ID: ${{ vars.QA08_APP_BOT_ID }}
+  QA08_APP_CLIENT_ID: ${{ vars.QA08_APP_CLIENT_ID }}
+  QA08_READY_MODE: ${{ vars.QA08_READY_MODE }}
+  QA03_MODE: ${{ vars.QA03_MODE }}
+  QA04_MODE: ${{ vars.QA04_MODE }}
+
+concurrency:
+  group: qa08-${{ github.event.workflow_run.head_branch || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'joern211/quiz-platform' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.actor_id == '330038437' && github.triggering_actor == 'joern211' &&
+      vars.QA08_MODE == 'app-pilot' && vars.QA08_ISSUE != ''
+    environment: qa08-publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.QA08_APP_CLIENT_ID }}
+          private-key: ${{ secrets.QA08_APP_PRIVATE_KEY }}
+          owner: joern211
+          repositories: quiz-platform
+          permission-contents: read
+      - run: node scripts/qa08.mjs check
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          QA08_ACTUAL_SLUG: ${{ steps.app-token.outputs.app-slug }}
+
+  ready:
+    if: >-
+      github.repository == 'joern211/quiz-platform' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_run' && github.run_attempt == '1' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success' &&
+      vars.QA08_READY_MODE == 'native' && vars.QA04_MODE != 'github-comment' &&
+      ((vars.QA08_MODE == 'app-pilot' && vars.QA08_ISSUE != '' &&
+        github.event.workflow_run.head_branch == format('qa03/issue-{0}', vars.QA08_ISSUE)) ||
+       (vars.QA08_MODE == 'app' && vars.QA08_ISSUE == '' &&
+        startsWith(github.event.workflow_run.head_branch, 'qa03/issue-')))
+    environment: qa08-publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.QA08_APP_CLIENT_ID }}
+          private-key: ${{ secrets.QA08_APP_PRIVATE_KEY }}
+          owner: joern211
+          repositories: quiz-platform
+          permission-contents: write
+          permission-actions: read
+          permission-issues: read
+          permission-pull-requests: write
+      - run: node scripts/qa08.mjs ready
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          QA08_ACTUAL_SLUG: ${{ steps.app-token.outputs.app-slug }}

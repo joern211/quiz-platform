@@ -15,6 +15,13 @@ concurrency:
   group: qa04-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
+env:
+  QA08_MODE: ${{ vars.QA08_MODE }}
+  QA08_ISSUE: ${{ vars.QA08_ISSUE }}
+  QA08_APP_SLUG: ${{ vars.QA08_APP_SLUG }}
+  QA08_APP_BOT_ID: ${{ vars.QA08_APP_BOT_ID }}
+  QA08_APP_CLIENT_ID: ${{ vars.QA08_APP_CLIENT_ID }}
+
 jobs:
   inspect:
     if: >-

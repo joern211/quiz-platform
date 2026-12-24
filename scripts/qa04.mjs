@@ -2,6 +2,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import process from 'node:process';
 import { api, checkOrder } from './qa02.mjs';
+import { appBot } from './qa08-auth.mjs';
 
 const repo = 'joern211/quiz-platform';
 const ci = 'actions/workflows/ci.yml';
@@ -9,6 +10,8 @@ const sha = /^[a-f0-9]{40}$/;
 export const codex = x => x.user?.id === 199175422 && x.user.type === 'Bot' &&
   x.user.login === 'chatgpt-codex-connector[bot]';
 export const ownBot = x => x.user?.id === 41898282 && x.user.login === 'github-actions[bot]' && x.user.type === 'Bot';
+export const qa03Author = (pr, env = process.env) => ownBot(pr) ||
+  (appBot(pr, env) && /^qa03\/issue-[1-9]\d*$/.test(pr.head?.ref));
 const marker = (pr, head, base) => '<!-- qa04:v1 ' + pr + ' ' + head + ' ' + base + ' -->';
 function guard(ok, message) {
   if (!ok) throw Error(message);
@@ -37,15 +40,24 @@ function summaryState(pr, head, comments, current, inline, links) {
   const unknown = { state: 'OFFEN_UNKLAR', links };
   const bot = comments.filter(codex);
   if (!bot.some(c => c.body?.includes('codex-review-state:'))) return null;
-  if (bot.length !== 1 || !Number.isSafeInteger(bot[0].id) || bot[0].id <= 0) return unknown;
-  const body = bot[0].body;
+  const summaries = bot.filter(c => c.body?.includes('codex-review-state:'));
+  if (summaries.length !== 1 || !Number.isSafeInteger(summaries[0].id) || summaries[0].id <= 0) return unknown;
+  // Manual reviews also post a separate receipt. Accept only the observed,
+  // revision-labeled receipt schema as non-authoritative; unknown bot messages
+  // (e.g. quota notices) remain blocking. Never infer a review from a receipt.
+  const receipts = bot.filter(c => c !== summaries[0]);
+  if (receipts.some(c => !Number.isSafeInteger(c.id) || c.id <= 0 ||
+      !/^<!-- codex-review-receipt:v1 -->\r?\n/.test(c.body ?? '') ||
+      [...c.body.matchAll(/^\*\*Reviewed commit:\*\* `[a-f0-9]{7,40}`\r?$/gm)].length !== 1 ||
+      /quota|usage limit|rate limit|out of credits|kontingent/i.test(c.body))) return unknown;
+  const body = summaries[0].body;
   const match = /^<!-- codex-pull-request-review-summary -->\r?\n<!-- codex-review-state:v1 ({[^\r\n]+}) -->(?:\r?\n|$)/.exec(body);
   if (!match || body.split('codex-review-state:').length !== 2) return unknown;
   let code;
   try { code = JSON.parse(match[1])?.code_review; } catch { return unknown; }
   if (code?.commit_sha !== head || current.some(r => r.state === 'DISMISSED')) return unknown;
   const result = state => ({ state, links: [...links,
-    'https://github.com/' + repo + '/pull/' + pr + '#issuecomment-' + bot[0].id] });
+    'https://github.com/' + repo + '/pull/' + pr + '#issuecomment-' + summaries[0].id] });
   const { status, has_any_findings: any, has_unresolved_findings: open } = code;
   if (status === 'running' && any === null && open === null) return result('REVIEW_LAEUFT');
   if (status !== 'completed' || typeof any !== 'boolean' || typeof open !== 'boolean') return unknown;
@@ -99,14 +111,14 @@ export function list(get, path, key) {
   throw Error('Seitenlimit erreicht');
 }
 
-export function binding(pr, get, pauseId) {
+export function binding(pr, get, pauseId, env = process.env) {
   const branch = pr.head.ref;
   const text = pr.body ?? '';
   const generated = /^qa03\/issue-([1-9]\d*)$/.exec(branch);
   const refs = [...text.matchAll(/^Refs #(\d+)\s*$/gm)];
   const digests = [...text.matchAll(/^QA02(?:-Prüfsumme)? `?([0-9a-f]{64})`?\s*$/gm)];
-  if (!generated && !ownBot(pr) && !/QA02|Refs #/i.test(text) && !/^qa0[234]\//.test(branch)) return null;
-  guard(refs.length === 1 && digests.length === 1 && (!ownBot(pr) || generated) &&
+  if (!generated && !qa03Author(pr, env) && !/QA02|Refs #/i.test(text) && !/^qa0[234]\//.test(branch)) return null;
+  guard(refs.length === 1 && digests.length === 1 && (!qa03Author(pr, env) || generated) &&
     (!generated || generated[1] === refs[0][1]), 'QA02-Verknüpfung unklar');
   const checked = checkOrder(Number(refs[0][1]), get);
   guard(checked.hold === pauseId && checked.status === 'FREIGEGEBEN' && checked.digest === digests[0][1] &&
@@ -192,8 +204,8 @@ export function inspect(env, event, get = api) {
   guard(pr.number === number && pr.state === 'open' && !pr.merged &&
     pr.head.repo?.full_name === repo && pr.base.repo?.full_name === repo && pr.base.ref === 'main' &&
     pr.base.sha === env.GITHUB_SHA && pr.base.sha === match[3] && pr.head.sha === match[2] &&
-    ((pr.user?.id === 330038437 && pr.user.type === 'User') || ownBot(pr)), 'PR nicht berechtigt');
-  const order = binding(pr, get);
+    ((pr.user?.id === 330038437 && pr.user.type === 'User') || qa03Author(pr, env)), 'PR nicht berechtigt');
+  const order = binding(pr, get, undefined, env);
   checkCI(run, pr, get);
   const report = evidence(number, pr.head.sha, pr.base.sha,
     list(get, 'pulls/' + number + '/reviews'), list(get, 'pulls/' + number + '/comments'),
@@ -202,6 +214,7 @@ export function inspect(env, event, get = api) {
 }
 
 export function dispatch(env, event, request = api) {
+  guard(!env.QA08_MODE || env.QA04_MODE !== 'github-comment', 'QA08 verlangt einen einzigen nativen Review-Auslöser');
   const first = inspect(env, event, request);
   if (first.state !== 'OFFEN') return first;
   if (env.QA04_PR && env.QA04_PR !== String(first.number)) return { ...first, state: 'OFFEN' };
@@ -215,7 +228,7 @@ export function dispatch(env, event, request = api) {
   const last = inspect(env, event, request);
   guard(JSON.stringify(first) === JSON.stringify(last), 'Stand während der Prüfung geändert');
   const pr = request('pulls/' + last.number);
-  guard(JSON.stringify(binding(pr, request)) === JSON.stringify(last.order),
+  guard(JSON.stringify(binding(pr, request, undefined, env)) === JSON.stringify(last.order),
     'Auftrag inzwischen geändert');
   guard(pr.state === 'open' && pr.head.sha === last.head && pr.base.sha === last.base &&
     pr.head.repo?.full_name === repo && pr.base.ref === 'main' && pr.base.repo?.full_name === repo &&

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { checkOrder } from './qa02.mjs';
-import { binding, checkCI, codex, describe, evidence, hasOutstandingReviewRequest, list, ownBot } from './qa04.mjs';
+import { binding, checkCI, codex, describe, evidence, hasOutstandingReviewRequest, list, ownBot, qa03Author } from './qa04.mjs';
 import { history } from './qa05.mjs';
 import { guard } from './qa05-evidence.mjs';
 
@@ -97,12 +97,12 @@ function progress(pr, order, get, stop) {
 function idle(get) {
   for (const status of ['in_progress', 'queued', 'waiting', 'pending', 'requested']) {
     const runs = list(get, 'actions/runs?status=' + status, 'workflow_runs');
-    if (runs.some(r => typeof r.path !== 'string' || /\/qa0[3456][^/]*\.yml/.test(r.path))) return false;
+    if (runs.some(r => typeof r.path !== 'string' || /\/qa0[34568][^/]*\.yml/.test(r.path))) return false;
   }
   return true;
 }
 
-export function inspect(number, io) {
+export function inspect(number, io, env = process.env) {
   const { get } = io;
   guard(id(number), 'Ungültige PR-Nummer');
   const pr = get('pulls/' + number);
@@ -110,7 +110,7 @@ export function inspect(number, io) {
   guard(pr.number === number && pr.state === 'open' && pr.merged === false && sha.test(head) && sha.test(base) &&
     pr.head.repo?.full_name === repo && pr.base.repo?.full_name === repo && pr.base.ref === 'main' &&
     ((pr.user?.id === 330038437 && pr.user.type === 'User') ||
-      (ownBot(pr) && /^qa03\/issue-[1-9]\d*$/.test(pr.head.ref))), 'Kein berechtigter PR');
+      (qa03Author(pr, env) && /^qa03\/issue-[1-9]\d*$/.test(pr.head.ref))), 'Kein berechtigter PR');
   const comments = list(get, 'issues/' + number + '/comments');
   const reports = comments.filter(c => ownBot(c) && c.body?.startsWith(marker(number) + '\n'));
   guard(reports.length <= 1 && reports.every(c => id(c.id)), 'Bericht nicht eindeutig');
@@ -132,7 +132,7 @@ export function inspect(number, io) {
     const title = read(() => get('issues/' + issue).title.split('] ').slice(1).join(' ')
       .replace(/[^\p{L}\p{N} .,()–-]/gu, ' ').slice(0, 100), 'Titel unbekannt');
     lines.push('[' + order.paket + ' · Auftrag #' + issue + '](' + order.url + ') · ' + title);
-    if (!read(() => binding(pr, get, order.hold)?.approvalId === order.approvalId, false)) {
+    if (!read(() => binding(pr, get, order.hold, env)?.approvalId === order.approvalId, false)) {
       lines.push(stop('Freigabe oder Zuordnung ungültig. QA02 prüfen.'));
       if (!previous) return null;
     }

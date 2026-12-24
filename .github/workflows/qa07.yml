@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
   workflow_run:
-    workflows: [CI, QA03 Claude-Entwurf, QA04 Codex-Review, QA05 Korrektur, QA05 Review signal, QA06 Pause und Wiederaufnahme]
+    workflows: [CI, QA03 Claude-Entwurf, QA04 Codex-Review, QA05 Korrektur, QA05 Review signal, QA06 Pause und Wiederaufnahme, QA08 Authentifizierte PR-Ereignisse]
     types: [requested, completed]
   issue_comment:
     types: [created, edited, deleted]
@@ -33,6 +33,11 @@ permissions:
   issues: read
 
 env:
+  QA08_MODE: ${{ vars.QA08_MODE }}
+  QA08_ISSUE: ${{ vars.QA08_ISSUE }}
+  QA08_APP_SLUG: ${{ vars.QA08_APP_SLUG }}
+  QA08_APP_BOT_ID: ${{ vars.QA08_APP_BOT_ID }}
+  QA08_APP_CLIENT_ID: ${{ vars.QA08_APP_CLIENT_ID }}
   INPUT_PR: ${{ inputs.pr }}
   INPUT_PUBLISH: ${{ inputs.publish }}
   QA07_PR: ${{ vars.QA07_PR }}
