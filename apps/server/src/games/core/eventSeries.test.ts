@@ -79,7 +79,7 @@ describe('ADD_GAME', () => {
     for (const gameSlug of ['unbekannt', 'geo', 'weristdas', '', 'JEOPARDY', null, 5]) expectRefused(state, cmd({ gameSlug }), 'EVENT_SERIES_COMMAND_INVALID');
     expectRefused(state, cmd({ eventGameId: '' }), 'EVENT_SERIES_COMMAND_INVALID');
     expectRefused(state, cmd({ run: null }), 'EVENT_SERIES_COMMAND_INVALID');
-    const { gameSlug: _omit, ...missing } = cmd({});
+    const missing = { type: 'ADD_GAME', eventSeriesId: 'ev-1', expectedVersion: 4, eventGameId: 'g9' };
     expectRefused(state, missing, 'EVENT_SERIES_COMMAND_INVALID');
   });
 });
