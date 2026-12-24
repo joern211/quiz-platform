@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, head, base, other, bot, codex, formal, owner } from './qa04.fixture.mjs';
 import { appIdentity, appBot, appScope, authorizePublication, requireMainRules } from './qa08-auth.mjs';
-import { inspect, transition } from './qa08.mjs';
+import { transition } from './qa08.mjs';
 import { qa03Author, ownBot, evidence, inspect as inspectReview } from './qa04.mjs';
 import { pilot, path } from './qa05.fixture.mjs';
 import { publish as publishCorrection } from './qa05.mjs';
