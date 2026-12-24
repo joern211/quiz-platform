@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { checkOrder } from './qa02.mjs';
-import { binding, checkCI, codex, describe, evidence, list, ownBot } from './qa04.mjs';
+import { binding, checkCI, codex, describe, evidence, hasOutstandingReviewRequest, list, ownBot } from './qa04.mjs';
 import { history } from './qa05.mjs';
 import { guard } from './qa05-evidence.mjs';
 
@@ -69,7 +69,7 @@ function reviews(pr, comments, io, stop) {
           Number(t.comments.nodes[0].fullDatabaseId) === c.id && t.isResolved)))));
   const text = describe(result) + '\n\nOffene Threads · ' + open.length + ' ' + links.join(' · ');
   if (unverified || !complete || open.length || ![null, 'APPROVED'].includes(live.reviewDecision) ||
-    current.some(r => ['CHANGES_REQUESTED', 'PENDING'].includes(r.state)) ||
+    hasOutstandingReviewRequest(current) || current.some(r => r.state === 'PENDING') ||
     formal.some(r => r.state === 'DISMISSED') ||
     (result.state === 'REVIEW_BELEGT' && comments.some(codex))) return stop(text + '\n\nReview und offene Anforderungen prüfen.');
   return text;

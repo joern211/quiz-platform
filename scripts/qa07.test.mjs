@@ -231,3 +231,66 @@ test('QA05 reservation requires the matching correction in the PR history', () =
   assert.equal(d.read().ready, true);
   assert.match(d.read().body, /Korrektur aaaaaaaa/);
 });
+
+test('the same reviewer can approve a previously rejected unchanged head', () => {
+  const d = setup();
+  const rejected = { ...formal, state: 'CHANGES_REQUESTED' };
+  const approved = { ...formal, id: 73, state: 'APPROVED', submitted_at: '2026-12-01T10:01:00Z' };
+  d.reviews = [rejected];
+  assert.equal(d.send().ready, false);
+  // REST pagination/order must not affect the effective decision.
+  d.reviews = [approved, rejected];
+  d.live.reviewDecision = 'APPROVED';
+  assert.equal(d.send().ready, true);
+  assert.equal(d.comments.filter(c => c.body.includes('@joern211')).length, 1);
+  d.send();
+  assert.equal(d.comments.filter(c => c.body.includes('@joern211')).length, 1);
+});
+
+test('only a later decisive approval by the same reviewer on the current head clears a request', () => {
+  const rejected = { ...formal, id: 75, state: 'CHANGES_REQUESTED', submitted_at: '2026-12-01T10:01:00Z' };
+  const approved = { ...formal, id: 76, state: 'APPROVED', submitted_at: '2026-12-01T10:02:00Z' };
+  for (const [label, rows] of [
+    ['other reviewer', [rejected, { ...approved, user: owner }]],
+    ['different head', [rejected, { ...approved, commit_id: other }]],
+    ['older approval', [rejected, { ...approved, submitted_at: formal.submitted_at }]],
+    ['later comment', [rejected, { ...approved, state: 'COMMENTED' }]],
+    ['pending', [rejected, approved, { ...approved, id: 77, state: 'PENDING', submitted_at: null }]],
+    ['new request', [rejected, approved, { ...rejected, id: 77, submitted_at: '2026-12-01T10:03:00Z' }]],
+    ['invalid timestamp', [rejected, { ...approved, submitted_at: null }]],
+    ['unknown reviewer', [rejected, { ...approved, user: { ...codex, id: null } }]],
+    ['another request', [rejected, approved, { ...rejected, id: 78, user: owner }]]
+  ]) {
+    const d = setup();
+    d.reviews = rows;
+    d.live.reviewDecision = 'APPROVED';
+    assert.equal(d.read().ready, false, label);
+  }
+  const d = setup();
+  d.reviews = [rejected, approved];
+  d.live.reviewDecision = 'APPROVED';
+  d.live.reviewThreads.nodes.push({ isResolved: false, comments: { nodes: [{ fullDatabaseId: 99 }] } });
+  assert.equal(d.read().ready, false, 'unresolved thread');
+});
+
+test('a later neutral review leaves a prior approval intact', () => {
+  const d = setup();
+  d.reviews = [
+    { ...formal, id: 70, state: 'CHANGES_REQUESTED' },
+    { ...formal, id: 71, state: 'APPROVED', submitted_at: '2026-12-01T10:01:00Z' },
+    { ...formal, id: 72, state: 'COMMENTED', submitted_at: '2026-12-01T10:02:00Z' }
+  ];
+  assert.equal(d.read().ready, true);
+});
+
+test('a human reviewer can clear their own request without replacing Codex evidence', () => {
+  const d = setup();
+  d.reviews.push(
+    { ...formal, id: 80, user: owner, state: 'CHANGES_REQUESTED' },
+    { ...formal, id: 81, user: owner, state: 'APPROVED' }
+  );
+  d.live.reviewDecision = 'APPROVED';
+  assert.equal(d.read().ready, true);
+  d.live.reviewDecision = 'CHANGES_REQUESTED';
+  assert.equal(d.read().ready, false);
+});

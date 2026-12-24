@@ -175,3 +175,11 @@ test('ambiguous summaries cannot prove completion or trigger retries', () => {
   assert.equal(evidence(31, head, base, [], [], [{ ...summary(), user: owner }]).state, 'OFFEN');
   assert.equal(evidence(31, head, base, [formal], [note], [summary()]).state, 'OFFEN_UNKLAR');
 });
+
+test('a later approval clears the same Codex review request in a no-findings summary', () => {
+  const rejected = { ...formal, state: 'CHANGES_REQUESTED' };
+  const approved = { ...formal, id: 73, state: 'APPROVED', submitted_at: '2026-12-01T10:01:00Z' };
+  assert.equal(evidence(31, head, base, [approved, rejected], [], [summary()]).state, 'REVIEW_OHNE_BEFUND');
+  assert.equal(evidence(31, head, base, [rejected], [], [summary()]).state, 'OFFEN_UNKLAR');
+  assert.equal(evidence(31, head, base, [rejected, approved], [note], [summary()]).state, 'OFFEN_UNKLAR');
+});
