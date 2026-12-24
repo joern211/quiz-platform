@@ -597,6 +597,8 @@ describe('BIND_RUN', () => {
     const afterFirst = p2();
     const second = prepare(afterFirst, 'g2');
     expectRefusedWith(second, cmd(second, 'BIND_RUN', { eventGameId: 'g2', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'jeopardy'), 'EVENT_SERIES_RUN_ALREADY_BOUND');
+    // Reusing the actual immutable fact must report the existing binding even for another slug.
+    expectRefusedWith(second, cmd(second, 'BIND_RUN', { eventGameId: 'g2', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'wissensduell'), 'EVENT_SERIES_RUN_ALREADY_BOUND');
     const noResult = closeGame(bindRun(prepare(p1(), 'g1'), 'g1', 'room-a', 1, 'wissensduell'), 'g1', 'ABORTED_NO_RESULT', resultFact('room-a', 1, 'wissensduell', { aborted: true }));
     const next = prepare(noResult, 'g2');
     expectRefusedWith(next, cmd(next, 'BIND_RUN', { eventGameId: 'g2', roomId: 'room-a', runIndex: 1 }), runFact('room-a', 1, 'jeopardy'), 'EVENT_SERIES_RUN_ALREADY_BOUND');

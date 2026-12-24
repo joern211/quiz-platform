@@ -288,11 +288,12 @@ export function applyEventSeriesCommand(rawState: unknown, rawCommand: unknown, 
       if (entry.state !== 'SETUP') throw new EventSeriesError('EVENT_SERIES_GAME_LOCKED');
       if (state.phase !== 'ACTIVE') throw new EventSeriesError('EVENT_SERIES_PHASE_INVALID');
       const fact = parseFact(RunFactSchema, rawFacts);
-      // the fact must describe exactly the run named by the command and the canonical slug of the entry
-      if (fact.roomId !== command.roomId || fact.runIndex !== command.runIndex || fact.gameSlug !== entry.gameSlug) {
+      // First verify the run identity. A previously bound run stays bound even when the new entry has a different slug.
+      if (fact.roomId !== command.roomId || fact.runIndex !== command.runIndex) {
         throw new EventSeriesError('EVENT_SERIES_RUN_MISMATCH');
       }
       if (state.games.some(game => game.run?.roomId === fact.roomId && game.run.runIndex === fact.runIndex)) throw new EventSeriesError('EVENT_SERIES_RUN_ALREADY_BOUND');
+      if (fact.gameSlug !== entry.gameSlug) throw new EventSeriesError('EVENT_SERIES_RUN_MISMATCH');
       const playOrder = state.games.filter(game => game.playOrder !== null).length + 1;
       games = replace(entry.eventGameId, {
         eventGameId: entry.eventGameId, gameSlug: entry.gameSlug, state: 'ACTIVE', playOrder,
