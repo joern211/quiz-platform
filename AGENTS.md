@@ -26,3 +26,6 @@ Vor Korrekturen am QA03-Draft docs/qa05.md lesen. Nur einen Schreiber zulassen. 
 
 ## QA06
 Bei einem Limit docs/qa06.md beachten. Ein hold im QA02-Ergebnis sperrt reguläre Arbeit trotz bestehender Freigabe. QA01, Auftrag, Pausen-ID, Verfügbarkeit und Remote-Stand abgleichen. Nur Jörn bestätigt die Verfügbarkeit oder beendet eine Pause. Niemals einen Reset schätzen, einen verbrauchten Versuch wiederholen oder QA06-Tags löschen.
+
+## QA07
+Vor einer Aktivierung docs/qa07.md lesen. Nur den ausdrücklich freigegebenen Pilot-PR verwenden. Eine Prüfempfehlung gilt ausschließlich für die angegebenen Revisionen. Offene Nachweise, Änderungen, Sperren und unklare Zustellungen manuell abgleichen. Keine QA07-Marke löschen, keine Benachrichtigung wiederholen. Die Entscheidung über den Merge bleibt bei Jörn.
