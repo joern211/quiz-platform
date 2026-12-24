@@ -83,34 +83,87 @@ export function collect(base) {
   }));
 }
 
+// Keep the raw API error private. The diagnostics expose only fixed labels,
+// an allowlisted HTTP code and a revision that the ref update confirmed.
+function failureKind(error, step) {
+  const err = typeof error?.stderr === 'string' || Buffer.isBuffer(error?.stderr)
+    ? String(error.stderr) : '';
+  if (step === 'Draft-PR erstellen' &&
+      /GitHub Actions is not permitted to create or approve pull requests/i.test(err))
+    return 'PR-Erstellung durch GitHub Actions nicht erlaubt';
+  const http = /\(HTTP (401|403|404|409|422|429|500|502|503|504)\)/.exec(err);
+  if (http) return 'GitHub HTTP ' + http[1];
+  if (error?.code === 'ETIMEDOUT') return 'Zeitüberschreitung';
+  return 'Fehlerursache nicht bestätigt';
+}
+
+export class PublishFailure extends Error {
+  constructor(step, ctx, saved, cause) {
+    super('QA03 · ' + step + ' · ' + failureKind(cause, step), { cause });
+    this.issue = Number.isSafeInteger(ctx.number) && ctx.number > 0 ? ctx.number : null;
+    this.saved = sha.test(saved ?? '') ? saved : null;
+  }
+}
+
+export function publishDiagnostic(error) {
+  if (!(error instanceof PublishFailure)) return '';
+  const lines = [error.message];
+  if (error.issue && error.saved) {
+    const branch = 'qa03/issue-' + error.issue;
+    lines.push('Branch zum Zeitpunkt der Speicherung bestätigt: ' + branch + ' · ' + error.saved,
+      'Vor einem neuen PR aktuellen Auftrag, Basis, Branch und vorhandene PRs prüfen.',
+      'Gesicherter Commit: https://github.com/' + repo + '/commit/' + error.saved,
+      'Branch: https://github.com/' + repo + '/tree/' + branch);
+  } else {
+    lines.push('Keine bestätigte neue Branch-Revision; Live-Stand prüfen.');
+  }
+  lines.push('Kein automatischer Neustart und keine wiederholte PR-Erstellung.');
+  return lines.join('\n');
+}
+
 export function publish(ctx, data, recheck, request = api) {
-  ensure(data.digest === ctx.digest && data.approval === ctx.approval && data.base === ctx.base,
-    'Fremder Arbeitsstand');
-  const files = validateFiles(data.files);
-  const guard = expected => {
-    const now = recheck(expected);
-    ensure(now.digest === ctx.digest && now.approval === ctx.approval && now.base === ctx.base &&
-      now.number === ctx.number && head(ctx, request) === expected, 'Freigabe oder Branch hat sich geändert');
-  };
-  guard(ctx.base);
-  ensure(pulls(ctx, request).length === 0, 'PR inzwischen angelegt');
-  const baseTree = request('git/commits/' + ctx.base).tree.sha;
-  ensure(sha.test(baseTree), 'Basis fehlt');
-  const tree = request('git/trees', { base_tree: baseTree,
-    tree: files.map(({ path, content }) => ({ path, content, type: 'blob', mode: '100644' })) });
-  ensure(sha.test(tree.sha) && tree.sha !== baseTree, 'Keine neue Revision');
-  const title = ctx.paket + ' · Auftrag #' + ctx.number;
-  const message = title + '\n\nRefs #' + ctx.number + '\nQA02 ' + ctx.digest;
-  const commit = request('git/commits', { tree: tree.sha, parents: [ctx.base], message });
-  ensure(sha.test(commit.sha), 'Kein Commit');
-  guard(ctx.base);
-  const updated = request('git/refs/heads/' + ctx.branch, { sha: commit.sha, force: false }, 'PATCH');
-  ensure(updated.object.sha === commit.sha, 'Branch nicht bestätigt');
-  guard(commit.sha);
-  const pr = request('pulls', { title, head: ctx.branch, base: 'main', draft: true,
-    body: message + '\n\nClaude-Entwurf. Tests, QA01-Bericht und fachliche Abnahme prüfen. Kein automatischer Merge.' });
-  ensure(pr.draft === true && pr.head.sha === commit.sha && Number.isSafeInteger(pr.number), 'PR nicht bestätigt');
-  return pr.number;
+  let step = 'Ergebnis prüfen', saved = null;
+  try {
+    ensure(data.digest === ctx.digest && data.approval === ctx.approval && data.base === ctx.base,
+      'Fremder Arbeitsstand');
+    const files = validateFiles(data.files);
+    const guard = expected => {
+      const now = recheck(expected);
+      ensure(now.digest === ctx.digest && now.approval === ctx.approval && now.base === ctx.base &&
+        now.number === ctx.number && head(ctx, request) === expected, 'Freigabe oder Branch hat sich geändert');
+    };
+    step = 'Freigabe vor Veröffentlichung prüfen';
+    guard(ctx.base);
+    step = 'Vorhandene PRs prüfen und Basis lesen';
+    ensure(pulls(ctx, request).length === 0, 'PR inzwischen angelegt');
+    const baseTree = request('git/commits/' + ctx.base).tree.sha;
+    ensure(sha.test(baseTree), 'Basis fehlt');
+    step = 'Tree erstellen';
+    const tree = request('git/trees', { base_tree: baseTree,
+      tree: files.map(({ path, content }) => ({ path, content, type: 'blob', mode: '100644' })) });
+    ensure(sha.test(tree.sha) && tree.sha !== baseTree, 'Keine neue Revision');
+    const title = ctx.paket + ' · Auftrag #' + ctx.number;
+    const message = title + '\n\nRefs #' + ctx.number + '\nQA02 ' + ctx.digest;
+    step = 'Commit erstellen';
+    const commit = request('git/commits', { tree: tree.sha, parents: [ctx.base], message });
+    ensure(sha.test(commit.sha), 'Kein Commit');
+    step = 'Freigabe vor Branch-Update prüfen';
+    guard(ctx.base);
+    step = 'Branch aktualisieren';
+    const updated = request('git/refs/heads/' + ctx.branch, { sha: commit.sha, force: false }, 'PATCH');
+    ensure(updated.object.sha === commit.sha, 'Branch nicht bestätigt');
+    saved = commit.sha;
+    step = 'Freigabe vor PR prüfen';
+    guard(commit.sha);
+    step = 'Draft-PR erstellen';
+    const pr = request('pulls', { title, head: ctx.branch, base: 'main', draft: true,
+      body: message + '\n\nClaude-Entwurf. Tests, QA01-Bericht und fachliche Abnahme prüfen. Kein automatischer Merge.' });
+    step = 'Draft-PR bestätigen';
+    ensure(pr.draft === true && pr.head.sha === commit.sha && Number.isSafeInteger(pr.number), 'PR nicht bestätigt');
+    return pr.number;
+  } catch (error) {
+    throw new PublishFailure(step, ctx, saved, error);
+  }
 }
 
 function main() {
@@ -144,7 +197,17 @@ function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { main(); } catch {
+  try { main(); } catch (error) {
+    const diagnostic = publishDiagnostic(error);
+    if (diagnostic) {
+      process.stderr.write(diagnostic + '\n');
+      try {
+        if (process.env.GITHUB_STEP_SUMMARY)
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## QA03 · Veröffentlichung offen\n\n' + diagnostic + '\n');
+      } catch {
+        process.stderr.write('Zusammenfassung nicht gespeichert. Log prüfen.\n');
+      }
+    }
     process.stderr.write('QA03 pausiert. Freigabe, Kontingent, Branch und letzte gesicherte Revision prüfen. Kein automatischer Neustart.\n');
     process.exitCode = 1;
   }

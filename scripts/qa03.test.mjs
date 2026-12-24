@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { render, checkOrder } from './qa02.mjs';
-import { claim, verify, publish, validateFiles } from './qa03.mjs';
+import { claim, verify, publish, validateFiles, PublishFailure, publishDiagnostic } from './qa03.mjs';
 
 const repo = 'joern211/quiz-platform';
 const base = 'a'.repeat(40);
@@ -179,4 +179,91 @@ test('a missing subscription or API key stops the job without printing credentia
     assert.equal(run.status, 1);
     assert.doesNotMatch(run.stderr + run.stdout, /sk-ant-api/);
   }
+});
+
+test('PR permission failure identifies the confirmed commit without leaking raw API data', () => {
+  const { ctx, check, request, db, data } = setup();
+  claim(ctx, request);
+  let prAttempts = 0;
+  assert.throws(() => publish(ctx, data, check, (route, payload, method) => {
+    if (route === 'pulls' && payload) {
+      prAttempts++;
+      throw Object.assign(Error('private payload ABC123'), {
+        stderr: 'gh: GitHub Actions is not permitted to create or approve pull requests (HTTP 403) private token ABC123'
+      });
+    }
+    return request(route, payload, method);
+  }), error => {
+    assert.ok(error instanceof PublishFailure);
+    assert.equal(error.saved, next);
+    const diagnostic = publishDiagnostic(error);
+    assert.match(diagnostic, /Draft-PR erstellen.*nicht erlaubt/);
+    assert.ok(diagnostic.includes('qa03/issue-12') && diagnostic.includes(next));
+    assert.match(diagnostic, /vorhandene PRs prüfen/);
+    assert.doesNotMatch(diagnostic, /ABC123|private payload|private token/);
+    return true;
+  });
+  assert.equal(db.head, next);
+  assert.equal(prAttempts, 1);
+  assert.equal(db.prs.length, 0);
+});
+
+test('lost branch update response does not claim that a revision was confirmed', () => {
+  const { ctx, check, request, db, data } = setup();
+  claim(ctx, request);
+  assert.throws(() => publish(ctx, data, check, (route, payload, method) => {
+    const row = request(route, payload, method);
+    if (route === 'git/refs/heads/' + branch && payload)
+      throw Object.assign(Error('private detail'), { code: 'ETIMEDOUT' });
+    return row;
+  }), error => {
+    const diagnostic = publishDiagnostic(error);
+    assert.match(diagnostic, /Branch aktualisieren.*Zeitüberschreitung/);
+    assert.match(diagnostic, /Keine bestätigte neue Branch-Revision/);
+    assert.ok(!diagnostic.includes(next));
+    assert.doesNotMatch(diagnostic, /private detail/);
+    return true;
+  });
+  assert.equal(db.head, next);
+  assert.equal(db.prs.length, 0);
+});
+
+test('lost or invalid PR response stops without issuing another creation', () => {
+  for (const invalid of [false, true]) {
+    const { ctx, check, request, db, data } = setup();
+    claim(ctx, request);
+    assert.throws(() => publish(ctx, data, check, (route, payload, method) => {
+      const row = request(route, payload, method);
+      if (route === 'pulls' && payload) {
+        if (invalid) return { ...row, draft: false };
+        throw Object.assign(Error('private trace'), { stderr: 'gh: server error (HTTP 503)' });
+      }
+      return row;
+    }), error => {
+      const diagnostic = publishDiagnostic(error);
+      assert.match(diagnostic, invalid ? /Draft-PR bestätigen/ : /Draft-PR erstellen.*HTTP 503/);
+      assert.ok(diagnostic.includes(next));
+      assert.doesNotMatch(diagnostic, /private trace/);
+      return true;
+    });
+    assert.equal(db.prs.length, 1);
+    assert.equal(db.writes.filter(path => path === 'pulls').length, 1);
+  }
+});
+
+test('approval revoked after storage identifies the saved commit but offers no automatic continuation', () => {
+  const { ctx, request, db, data, check, event } = setup();
+  claim(ctx, request);
+  let count = 0;
+  assert.throws(() => publish(ctx, data, () => {
+    if (++count === 3) db.comments.push({ ...event.comment, id: 43, body: '/qa02 pause' });
+    return check();
+  }, request), error => {
+    const diagnostic = publishDiagnostic(error);
+    assert.match(diagnostic, /Freigabe vor PR prüfen/);
+    assert.ok(diagnostic.includes(next));
+    assert.match(diagnostic, /Kein automatischer Neustart/);
+    return true;
+  });
+  assert.equal(db.prs.length, 0);
 });
