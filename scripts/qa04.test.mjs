@@ -1,7 +1,8 @@
 import test from 'node:test';
+import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import { checkOrder } from './qa02.mjs';
-import { binding, dispatch, evidence, handoff, describe } from './qa04.mjs';
+import { binding, dispatch, evidence, handoff, describe, diagnosticRequest, safeFailure } from './qa04.mjs';
 import { fixture, head, base, other, owner, codex, formal, note, repo } from './qa04.fixture.mjs';
 
 test('approved draft with empty GitHub mapping sends one comment and stays open', () => {
@@ -17,6 +18,38 @@ test('default operation requires an explicit manual request and does not write',
   assert.equal(d.go().state, 'MANUELL');
   assert.equal(d.writes.length, 0);
 });
+test('known and unknown failures expose only fixed safe diagnostic labels', () => {
+  assert.equal(safeFailure(Error('Eigener Lauf nicht nachweisbar')), 'Eigener Lauf nicht nachweisbar');
+  assert.equal(safeFailure(Error('Unvollständige Liste')), 'Unvollständige Liste');
+  assert.equal(safeFailure(Error('secret/example\n::warning::malicious')), 'Unbekannter interner Prüffehler');
+});
+test('GitHub API read failure identifies fixed stage and HTTP status only', () => {
+  const input = Error('external secret');
+  input.stderr = Buffer.from('gh: confidential output (HTTP 403)\n::error::hidden');
+  const get = diagnosticRequest(() => { throw input; });
+  try {
+    get('actions/workflows/qa04.yml/runs?event=workflow_run&secret=private');
+    assert.fail('API call unexpectedly succeeded');
+  } catch (error) {
+    assert.equal(safeFailure(error), 'QA04-Laufhistorie lesen fehlgeschlagen (HTTP 403)');
+  }
+});
+test('failed comment publication reports safe stage without another write', () => {
+  const d = fixture();
+  d.lost = true;
+  try {
+    handoff(d.env, d.event, diagnosticRequest(d.request));
+    assert.fail('comment unexpectedly published');
+  } catch (error) {
+    assert.equal(safeFailure(error), 'Review-Kommentar schreiben fehlgeschlagen (kein HTTP-Status verfügbar)');
+    assert.deepEqual(d.writes, ['issues/31/comments']);
+  }
+  d.env.GITHUB_RUN_ID = '100';
+  d.history.push({ ...d.history[0], id: 100 });
+  assert.equal(handoff(d.env, d.event, diagnosticRequest(d.request)).state, 'OFFEN_VORLAUF');
+  assert.deepEqual(d.writes, ['issues/31/comments']);
+});
+
 test('ordinary owner PR without QA02 binding works', () => {
   const d = fixture();
   d.pr.user = owner;
@@ -78,6 +111,44 @@ for (const [label, change] of Object.entries({
     assert.equal(d.writes.length, 0);
   });
 }
+// PR 71 finding: malformed explicit checksums may not downgrade a work
+// order to an ordinary owner PR, including in the writing comment path.
+for (const body of [
+  'QA02-Prüfsumme=ungueltig',
+  'QA02 `ungueltig`',
+  'QA02 ungültig',
+  'QA02-Prüfsumme.Unklar',
+  '- QA02 `falsch`',
+  'Refs: #12',
+  'QA02 `' + 'a'.repeat(64),
+  'QA02 ' + 'a'.repeat(64) + '`'
+]) {
+  test('malformed explicit marker cannot dispatch: ' + body, () => {
+    const d = maintenance('feature/example', body);
+    d.env.QA04_MODE = 'github-comment';
+    d.approvals.length = 0;
+    assert.throws(d.go, /QA02-Verknüpfung/);
+    assert.equal(d.writes.length, 0);
+  });
+}
+for (const extra of ['QA02-Prüfsumme=ungueltig', 'QA02 `falsch`', '- Refs #12', 'Refs: #12']) {
+  test('additional malformed marker makes valid binding ambiguous: ' + extra, () => {
+    const d = fixture();
+    d.pr.body += '\n' + extra;
+    assert.throws(d.go, /QA02-Verknüpfung/);
+    assert.equal(d.writes.length, 0);
+  });
+}
+test('canonical quoted checksum with CRLF is still a valid binding', () => {
+  const d = maintenance();
+  const order = checkOrder(12, d.request);
+  d.pr.body = 'Refs #12\r\nQA02-Prüfsumme `' + order.digest + '`';
+  assert.deepEqual(handoff(d.env, d.event, d.request).order, order);
+});
+test('multiword prose starting with QA02 remains an ordinary PR', () => {
+  const d = maintenance('feature/example', 'QA02 verwendet die vorhandenen Regeln.\nQA02-Freigabe unverändert.');
+  assert.equal(handoff(d.env, d.event, d.request).order, null);
+});
 for (const [label, change] of Object.entries({
   cancelled: d => { d.run.conclusion = 'cancelled'; },
   missing: d => { d.jobs.pop(); },
