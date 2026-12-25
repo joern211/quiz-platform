@@ -115,22 +115,24 @@ export function binding(pr, get, pauseId, env = process.env) {
   const branch = pr.head.ref;
   const text = pr.body ?? '';
   const generated = /^qa03\/issue-([1-9]\d*)$/.exec(branch);
-  const refs = [...text.matchAll(/^Refs #(\d+)\s*$/gm)];
-  const digests = [...text.matchAll(/^QA02(?:-Prüfsumme)? `?([0-9a-f]{64})`?\s*$/gm)];
-  // Maintenance PRs can discuss QA02 without being QA02 work orders. Only
-  // explicit binding markers, an order-specific title/branch or an automation
-  // author require the full binding. Recognize incomplete/malformed marker
-  // lines as claims too; never downgrade an actual order to an ordinary PR.
+  const lines = text.split(/\r?\n/);
+  const refs = lines.map(line => /^Refs #([1-9]\d*)[ \t]*$/.exec(line)).filter(Boolean);
+  const digests = lines.map(line => /^QA02(?:-Prüfsumme)? (`?)([0-9a-f]{64})\1[ \t]*$/.exec(line)).filter(Boolean);
+  // A standalone reference or checksum claim must bind to exactly one order.
+  // An explicit checksum label, quoted value or lone value after QA02 is
+  // a claim even if malformed. Ordinary prose mentioning QA02 is not.
+  const claims = lines.filter(line =>
+    /^[ \t]*(?:[-*][ \t]+)?(?:Refs(?:[ \t]+#|[ \t]*[:=][ \t]*#)|QA02(?:-Prüfsumme\b|[ \t]+(?:`|[0-9a-f]{8,}|[^ \t]+[ \t]*$)|[ \t]*$))/i.test(line));
   const orderBranch = /^qa0[234]\/issue(?:-|\/|$)/.test(branch);
   const orderTitle = /^\[QA02\//i.test(pr.title ?? '') || / · Auftrag #[1-9]\d*$/.test(pr.title ?? '');
-  const markerLine = /^[ \t]*(?:[-*][ \t]+)?(?:Refs[ \t]+#|QA02(?:-Prüfsumme(?:[ \t:]|$)|[ \t]+`?[0-9a-f]{8,}|[ \t]*$))/mi.test(text);
   if (!generated && !qa03Author(pr, env) && !orderBranch && !orderTitle &&
-      !refs.length && !digests.length && !markerLine) return null;
-  guard(refs.length === 1 && digests.length === 1 && (!qa03Author(pr, env) || generated) &&
+      !refs.length && !digests.length && !claims.length) return null;
+  guard(refs.length === 1 && digests.length === 1 && claims.length === 2 &&
+    (!qa03Author(pr, env) || generated) &&
     (!/^qa03\/issue(?:-|\/|$)/.test(branch) || generated) &&
     (!generated || generated[1] === refs[0][1]), 'QA02-Verknüpfung unklar');
   const checked = checkOrder(Number(refs[0][1]), get);
-  guard(checked.hold === pauseId && checked.status === 'FREIGEGEBEN' && checked.digest === digests[0][1] &&
+  guard(checked.hold === pauseId && checked.status === 'FREIGEGEBEN' && checked.digest === digests[0][2] &&
     (!generated || pr.title === checked.paket + ' · Auftrag #' + checked.number),
   'Keine aktuelle QA02-Freigabe');
   return checked;

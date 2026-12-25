@@ -78,6 +78,44 @@ for (const [label, change] of Object.entries({
     assert.equal(d.writes.length, 0);
   });
 }
+// PR 71 finding: malformed explicit checksums may not downgrade a work
+// order to an ordinary owner PR, including in the writing comment path.
+for (const body of [
+  'QA02-Prüfsumme=ungueltig',
+  'QA02 `ungueltig`',
+  'QA02 ungültig',
+  'QA02-Prüfsumme.Unklar',
+  '- QA02 `falsch`',
+  'Refs: #12',
+  'QA02 `' + 'a'.repeat(64),
+  'QA02 ' + 'a'.repeat(64) + '`'
+]) {
+  test('malformed explicit marker cannot dispatch: ' + body, () => {
+    const d = maintenance('feature/example', body);
+    d.env.QA04_MODE = 'github-comment';
+    d.approvals.length = 0;
+    assert.throws(d.go, /QA02-Verknüpfung/);
+    assert.equal(d.writes.length, 0);
+  });
+}
+for (const extra of ['QA02-Prüfsumme=ungueltig', 'QA02 `falsch`', '- Refs #12', 'Refs: #12']) {
+  test('additional malformed marker makes valid binding ambiguous: ' + extra, () => {
+    const d = fixture();
+    d.pr.body += '\n' + extra;
+    assert.throws(d.go, /QA02-Verknüpfung/);
+    assert.equal(d.writes.length, 0);
+  });
+}
+test('canonical quoted checksum with CRLF is still a valid binding', () => {
+  const d = maintenance();
+  const order = checkOrder(12, d.request);
+  d.pr.body = 'Refs #12\r\nQA02-Prüfsumme `' + order.digest + '`';
+  assert.deepEqual(handoff(d.env, d.event, d.request).order, order);
+});
+test('multiword prose starting with QA02 remains an ordinary PR', () => {
+  const d = maintenance('feature/example', 'QA02 verwendet die vorhandenen Regeln.\nQA02-Freigabe unverändert.');
+  assert.equal(handoff(d.env, d.event, d.request).order, null);
+});
 for (const [label, change] of Object.entries({
   cancelled: d => { d.run.conclusion = 'cancelled'; },
   missing: d => { d.jobs.pop(); },
