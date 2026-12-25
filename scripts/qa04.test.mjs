@@ -1,9 +1,27 @@
 import test from 'node:test';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 import { checkOrder } from './qa02.mjs';
 import { binding, dispatch, evidence, handoff, describe, diagnosticRequest, safeFailure } from './qa04.mjs';
 import { fixture, head, base, other, owner, codex, formal, note, repo } from './qa04.fixture.mjs';
+
+test('QA04 restricts write permission to the trusted optional PR comment job', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/qa04.yml', import.meta.url), 'utf8');
+  const inherited = /^permissions:\n((?: {2}[\w-]+: \w+\n)+)/m.exec(workflow)?.[1];
+  assert.equal(inherited, '  contents: read\n  actions: read\n  issues: read\n  pull-requests: read\n');
+  const inspectJob = /^ {2}inspect:\n([\s\S]*?)(?=^ {2}request:\n)/m.exec(workflow)?.[1];
+  const requestJob = /^ {2}request:\n([\s\S]*)/m.exec(workflow)?.[1];
+  assert.ok(inspectJob && requestJob);
+  assert.doesNotMatch(inspectJob, /^ {4}permissions:/m);
+  const scoped = /^ {4}permissions:\n((?: {6}[\w-]+: \w+\n)+)/m.exec(requestJob)?.[1];
+  assert.equal(scoped, '      contents: read\n      actions: read\n      issues: read\n      pull-requests: write\n');
+  for (const job of [inspectJob, requestJob]) {
+    assert.match(job, /ref: \$\{\{ github\.sha \}\}/);
+    assert.match(job, /persist-credentials: false/);
+  }
+});
 
 test('approved draft with empty GitHub mapping sends one comment and stays open', () => {
   const d = fixture();

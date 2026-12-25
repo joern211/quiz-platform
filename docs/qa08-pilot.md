@@ -33,6 +33,8 @@ Bei jeder Unsicherheit anhalten und den Stand im PR festhalten. Keine Jobs auf V
 
 Ein separater Dokumentations-Draft auf dem aktuellen main-Stand dient der Überprüfung der Kommentarübergabe. Nur den ausdrücklich ausgewählten PR adressieren; native automatische Reviews und App-Pilot-Modus bei diesem isolierten Test nicht gleichzeitig aktivieren. Nach vollständiger grüner CI muss entweder genau eine Review-Anfrage mit eindeutig zugeordnetem Codex-Ergebnis am aktuellen Head vorliegen oder die konkrete Fehlerdiagnose ausgewertet werden. Keine automatische Wiederholung, keine manuelle Ersatzanfrage während des Tests und kein automatischer Merge. Den Kommentar-Modus nach Abschluss wieder deaktivieren; dieser Diagnosetest ist kein Ersatz für die vollständige QA08-Pilotabnahme.
 
+**Ergebnis des ersten Diagnosetests:** [QA04-Lauf zu PR #74](https://github.com/joern211/quiz-platform/actions/runs/51813494972) scheiterte nach [grüner CI](https://github.com/joern211/quiz-platform/actions/runs/51812249909) beim Schreiben des Review-Kommentars mit HTTP 403. Es wurde keine Anfrage im PR gefunden. Kommentar-Modus deaktiviert; der abgelehnte Lauf wird nicht wiederholt. Die nachfolgende Wartung ersetzt ausschließlich im optionalen QA04-Anfragejob die Issues-Schreibrechte durch Pull-Request-Schreibrechte. Der alternative Berechtigungsweg und die Zustellung an Codex müssen nach dem Merge gesondert nachgewiesen werden.
+
 ## Verweise
 
 - Einrichtung und Pilot-Regeln: [docs/qa08.md](qa08.md)

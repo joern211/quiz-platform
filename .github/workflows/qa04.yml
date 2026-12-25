@@ -61,8 +61,8 @@ jobs:
     permissions:
       contents: read
       actions: read
-      issues: write
-      pull-requests: read
+      issues: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
         with:
