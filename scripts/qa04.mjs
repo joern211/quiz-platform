@@ -17,6 +17,54 @@ function guard(ok, message) {
   if (!ok) throw Error(message);
 }
 
+// Diagnose failures at the trusted reporting boundary without exposing API
+// URLs, response bodies, stderr, credentials, or user-controlled content.
+class ReviewApiFailure extends Error {}
+function apiStage(path, payload) {
+  const route = path.split('?')[0];
+  if (payload && /^issues\/\d+\/comments$/.test(route)) return 'Review-Kommentar schreiben';
+  if (route === 'actions/workflows/qa04.yml/runs') return 'QA04-Laufhistorie lesen';
+  if (route === ci) return 'CI-Workflow-ID lesen';
+  if (route === ci + '/runs') return 'CI-Laufhistorie lesen';
+  if (/^actions\/runs\/\d+\/jobs$/.test(route)) return 'CI-Jobs lesen';
+  if (/^actions\/runs\/\d+$/.test(route)) return 'CI-Lauf lesen';
+  if (route.startsWith('contents/')) return 'Prüfdefinition lesen';
+  if (/^pulls\/\d+\/reviews$/.test(route)) return 'PR-Reviews lesen';
+  if (/^pulls\/\d+\/comments$/.test(route)) return 'Inline-Kommentare lesen';
+  if (/^pulls\/\d+$/.test(route)) return 'PR-Metadaten lesen';
+  if (/^issues\/\d+\/comments$/.test(route)) return 'Issue-/PR-Kommentare lesen';
+  if (/^issues\/\d+(?:\/events)?$/.test(route)) return 'Auftragsstand lesen';
+  return 'GitHub-Abfrage';
+}
+export function diagnosticRequest(request) {
+  return (path, payload, method) => {
+    try { return request(path, payload, method); }
+    catch (error) {
+      // gh CLI writes a fixed HTTP status suffix to stderr. Keep only the
+      // numeric status, never the surrounding text. A lost write remains
+      // ambiguous and is not retried.
+      const status = /\bHTTP ([45][0-9]{2})\b/.exec(String(error?.stderr ?? ''))?.[1];
+      throw new ReviewApiFailure(apiStage(path, payload) + ' fehlgeschlagen' +
+        (status ? ' (HTTP ' + status + ')' : ' (kein HTTP-Status verfügbar)'));
+    }
+  };
+}
+const safeLabels = new Set([
+  'QA02-Verknüpfung unklar', 'Keine aktuelle QA02-Freigabe', 'PR nicht berechtigt',
+  'CI-Nachweis fehlt', 'CI-Ergebnis unpassend oder veraltet', 'Neuerer oder offener CI-Lauf',
+  'Unvollständige Prüfungen', 'QA08 verlangt einen einzigen nativen Review-Auslöser',
+  'Fehlende Review-Daten', 'Unvollständige GitHub-Antwort', 'Unvollständige Liste',
+  'Seitenlimit erreicht', 'Widersprüchliche PR-Zuordnung', 'Prüfdefinition nicht verifizierbar',
+  'Kein zulässiges Ereignis', 'Ungültige PR-Nummer', 'Eigener Lauf nicht nachweisbar',
+  'Stand während der Prüfung geändert', 'Auftrag inzwischen geändert', 'PR inzwischen geändert',
+  'Keine Bestätigung der Anfrage', 'Kein QA02-Issue', 'Geändertes Auftragsformat',
+  'Falscher Auftrag', 'Issue während der Prüfung geändert', 'Kommentare inzwischen geändert'
+]);
+export function safeFailure(error) {
+  if (error instanceof ReviewApiFailure || safeLabels.has(error?.message)) return error.message;
+  return 'Unbekannter interner Prüffehler';
+}
+
 // Callers provide only reviews for the current commit. A neutral comment
 // never clears a decisive review, and one reviewer cannot clear another's.
 export function hasOutstandingReviewRequest(current) {
@@ -277,17 +325,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     let summary;
     try {
-      const report = handoff(process.env, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')));
+      const report = handoff(process.env, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')), diagnosticRequest(api));
       if (report.state === 'MANUELLE_SPERRE') process.stdout.write('::warning::' + describe(report) + '\n');
       summary = '### QA04 · PR #' + report.number + ' · `' + report.head + '`\n\n' + describe(report);
     } catch (error) {
-      // Only fixed internal labels are safe to expose; GitHub/API error text
-      // may contain external data. Actual missing evidence still fails closed.
-      const labels = ['QA02-Verknüpfung unklar', 'Keine aktuelle QA02-Freigabe', 'PR nicht berechtigt',
-        'CI-Nachweis fehlt', 'CI-Ergebnis unpassend oder veraltet', 'Neuerer oder offener CI-Lauf',
-        'Unvollständige Prüfungen', 'QA08 verlangt einen einzigen nativen Review-Auslöser'];
-      const detail = labels.includes(error?.message) ? '\n\nUrsache: ' + error.message + '.' : '';
-      summary = '### QA04 · OFFEN\n\nNachweis fehlt oder Stand, Berechtigung oder Anfrage unklar. CI, Freigabe und PR prüfen. Keine automatische Wiederholung.' + detail;
+      const detail = safeFailure(error);
+      process.stderr.write('::error::QA04 – ' + detail + '. Keine automatische Wiederholung.\n');
+      summary = '### QA04 · OFFEN\n\nNachweis fehlt oder Stand, Berechtigung oder Anfrage unklar. CI, Freigabe und PR prüfen. Keine automatische Wiederholung.\n\nUrsache: ' + detail + '.';
       process.exitCode = 1;
     }
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + '\n');

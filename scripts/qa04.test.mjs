@@ -1,7 +1,8 @@
 import test from 'node:test';
+import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import { checkOrder } from './qa02.mjs';
-import { binding, dispatch, evidence, handoff, describe } from './qa04.mjs';
+import { binding, dispatch, evidence, handoff, describe, diagnosticRequest, safeFailure } from './qa04.mjs';
 import { fixture, head, base, other, owner, codex, formal, note, repo } from './qa04.fixture.mjs';
 
 test('approved draft with empty GitHub mapping sends one comment and stays open', () => {
@@ -17,6 +18,38 @@ test('default operation requires an explicit manual request and does not write',
   assert.equal(d.go().state, 'MANUELL');
   assert.equal(d.writes.length, 0);
 });
+test('known and unknown failures expose only fixed safe diagnostic labels', () => {
+  assert.equal(safeFailure(Error('Eigener Lauf nicht nachweisbar')), 'Eigener Lauf nicht nachweisbar');
+  assert.equal(safeFailure(Error('Unvollständige Liste')), 'Unvollständige Liste');
+  assert.equal(safeFailure(Error('secret/example\n::warning::malicious')), 'Unbekannter interner Prüffehler');
+});
+test('GitHub API read failure identifies fixed stage and HTTP status only', () => {
+  const input = Error('external secret');
+  input.stderr = Buffer.from('gh: confidential output (HTTP 403)\n::error::hidden');
+  const get = diagnosticRequest(() => { throw input; });
+  try {
+    get('actions/workflows/qa04.yml/runs?event=workflow_run&secret=private');
+    assert.fail('API call unexpectedly succeeded');
+  } catch (error) {
+    assert.equal(safeFailure(error), 'QA04-Laufhistorie lesen fehlgeschlagen (HTTP 403)');
+  }
+});
+test('failed comment publication reports safe stage without another write', () => {
+  const d = fixture();
+  d.lost = true;
+  try {
+    handoff(d.env, d.event, diagnosticRequest(d.request));
+    assert.fail('comment unexpectedly published');
+  } catch (error) {
+    assert.equal(safeFailure(error), 'Review-Kommentar schreiben fehlgeschlagen (kein HTTP-Status verfügbar)');
+    assert.deepEqual(d.writes, ['issues/31/comments']);
+  }
+  d.env.GITHUB_RUN_ID = '100';
+  d.history.push({ ...d.history[0], id: 100 });
+  assert.equal(handoff(d.env, d.event, diagnosticRequest(d.request)).state, 'OFFEN_VORLAUF');
+  assert.deepEqual(d.writes, ['issues/31/comments']);
+});
+
 test('ordinary owner PR without QA02 binding works', () => {
   const d = fixture();
   d.pr.user = owner;
