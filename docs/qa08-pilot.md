@@ -2,7 +2,7 @@
 
 Kompakte Checkliste für den ersten echten QA08-Pilot (Issue #70). Maßgeblich bleibt [docs/qa08.md](qa08.md) mit der dortigen Einrichtung (Ruleset, App, Environment `qa08-publish`, Variablen). Diese Datei ändert keine Regeln und enthält keine Nachweise, die nicht tatsächlich erbracht wurden.
 
-**Status vor der echten Abnahme: alle Punkte offen.** Ein Punkt wird erst abgehakt, wenn der verlinkte GitHub-Nachweis (PR, Check-Lauf, Kommentar, Tag) mit Commit-ID eingetragen ist. Eine gestartete Action, ein Receipt oder eine Quota-/Unbekannt-Meldung ist keine Abnahme.
+**Ausgangsstatus vor dem ersten Pilotlauf: alle Punkte offen.** Ein Punkt wird erst abgehakt, wenn der verlinkte GitHub-Nachweis (PR, Check-Lauf, Kommentar, Tag) mit Commit-ID eingetragen ist. Eine gestartete Action, ein Receipt oder eine Quota-/Unbekannt-Meldung ist keine Abnahme.
 
 ## Prüfpunkte
 
@@ -22,9 +22,16 @@ Kompakte Checkliste für den ersten echten QA08-Pilot (Issue #70). Maßgeblich b
 
 Bei jeder Unsicherheit anhalten und den Stand im PR festhalten. Keine Jobs auf Verdacht wiederholen, keine Tags löschen, keinen main-Schutz lockern. Rücknahme gemäß Abschnitt „Stopp und Rücknahme“ in [docs/qa08.md](qa08.md).
 
-## Noch offene Live-Nachweise
+## Abgleich nach dem ersten Pilotlauf (25.12.2026)
 
-Zum Zeitpunkt dieser Datei ist keiner der Nachweise 1–9 erbracht. Insbesondere stehen aus: App-Publikation mit Auslösung der regulären CI, Ready-Umschaltung, Codex-Review am exakten Commit sowie die Merge-Entscheidung. Erst nach dem tatsächlichen Lauf wird der Status je Zeile aktualisiert.
+- [PR #72](https://github.com/joern211/quiz-platform/pull/72): Autor `joern211-quiz-platform-automation[bot]` (ID 373543408), Head `325ebfc953385941ebfeb9c3e126f1fb514c3589`, manuell gemergt. Der [reguläre PR-CI-Lauf](https://github.com/joern211/quiz-platform/actions/runs/51799729029) enthält die drei erfolgreich abgeschlossenen Jobs CI, E2E und QA01.
+- [Codex-Zusammenfassung zu PR #72](https://github.com/joern211/quiz-platform/pull/72#issuecomment-8069580345): Code-Review am exakten Head abgeschlossen, keine Befunde. **Manuelle Anfrage**, kein Nachweis einer automatischen Review-Auslösung.
+- [PR #73](https://github.com/joern211/quiz-platform/pull/73): Wartung der Review-Zuordnung und sicheren Fehlerdiagnose, gemergt nach erfolgreicher [CI](https://github.com/joern211/quiz-platform/actions/runs/51809661007) und manuell angefordertem Codex-Review ohne Befunde am Head `5d374167e3328b739fc188b0103e7c1f8d28e56d`.
+- Die Prüftabelle oben bleibt als Soll-Checkliste erhalten. Weiterhin offen: vollständiger Nachweis der Freigabe und Reservierungen, automatischer Review-Auslöser, echte Korrektur mit nachfolgender CI und unabhängigem Review. Die Freigabe für dauerhaften Betrieb folgt nicht aus den bisherigen Merges.
+
+## Isolierter Diagnosetest
+
+Ein separater Dokumentations-Draft auf dem aktuellen main-Stand dient der Überprüfung der Kommentarübergabe. Nur den ausdrücklich ausgewählten PR adressieren; native automatische Reviews und App-Pilot-Modus bei diesem isolierten Test nicht gleichzeitig aktivieren. Nach vollständiger grüner CI muss entweder genau eine Review-Anfrage mit eindeutig zugeordnetem Codex-Ergebnis am aktuellen Head vorliegen oder die konkrete Fehlerdiagnose ausgewertet werden. Keine automatische Wiederholung, keine manuelle Ersatzanfrage während des Tests und kein automatischer Merge. Den Kommentar-Modus nach Abschluss wieder deaktivieren; dieser Diagnosetest ist kein Ersatz für die vollständige QA08-Pilotabnahme.
 
 ## Verweise
 
